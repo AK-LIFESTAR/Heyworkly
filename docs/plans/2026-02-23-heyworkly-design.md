@@ -128,22 +128,23 @@ User gives task (natural language, voice, or workflow trigger)
 EventStream (append-only log, typed events, pub/sub)
     |
     v
-Automation Router (hybrid pyramid):
-  Is this deterministic? -> Rule engine (99%+ accuracy)
-  Needs NLU? -> AI workflow pipeline
-  Needs reasoning? -> Full autonomous agent
+Context Assembly:
+  Tool Router filters 500+ tools → ~20-30 most relevant for this task
+  Skills Engine loads Level 1 metadata (name + description) of all skills
+  Current state: open apps, active browser tabs, recent files
     |
     v
-Agent Orchestrator (state machine governed):
+LLM Planning (the LLM decides EVERYTHING):
+  - Which tools/MCPs to use
+  - Which skills to follow (or ignore)
+  - Which operators (browser, computer use, filesystem, shell)
+  - Whether to delegate to sub-agents
+  - Whether parts can be deterministic (file moves) vs need reasoning
+  - The full step-by-step plan with verification strategy
+    |
+    v
+State Machine Execution (governs the HOW, not the WHAT):
   PLAN -> GROUND -> EXECUTE -> VERIFY -> CORRECT -> LEARN
-    |
-    v
-For each step, selects the right operator + grounding expert:
-  - "Open Gmail and reply" -> Browser (DOM distillation) + MCP Gmail
-  - "Organize downloads folder" -> File System (deterministic rules)
-  - "Fill out this form" -> Computer Use (MoG: visual + textual + structural)
-  - "Post to Slack" -> MCP Slack Server (direct tool call)
-  - Complex task -> Delegate to specialized sub-agent
     |
     v
 Operator executes within circuit breaker + saga tracking
@@ -154,6 +155,8 @@ Step-level verification (screenshot diff / schema / multi-model)
     v
 Results emitted to EventStream -> UI updates via subscription
 ```
+
+**Why LLM-decides-all**: Every major production agent system (Claude Code, OpenAI CUA, Cursor, Browser Use, SWE-agent, OpenHands) lets the LLM decide tool selection. A pre-LLM routing layer can't judge task complexity without reasoning — that judgment IS reasoning. The LLM sees the user's intent, available tools, and current context, making it the best decision-maker. Non-LLM layers handle context management (filtering tools) and execution safety (state machine, verification), not decision-making.
 
 **Lane Queue System** (from OpenClaw): Per-session serial execution by default prevents race conditions. Each agent session maintains its own queue where steps execute sequentially. Parallelism is explicitly opt-in through additional lanes (e.g., `cron`, `subagent`). This eliminates an entire class of concurrency bugs.
 
@@ -268,7 +271,7 @@ type GroundingExpert = 'visual' | 'textual' | 'structural';
 
 **Problem**: Autonomous LLMs are unpredictable. Pure LLM-driven agents fail in novel ways.
 
-**Hybrid Automation Pyramid** - Route every task through layers bottom-up:
+**Hybrid Automation Pyramid** — The LLM decides which layer to use for each step of its plan. This is not a pre-LLM routing layer; the LLM itself chooses the most reliable execution strategy during planning:
 
 ```
 Layer 4: [  LLM Autonomous Agent    ]  <- Non-deterministic, adaptive
@@ -277,12 +280,16 @@ Layer 2: [  Rule-Based Automation   ]  <- Fully deterministic
 Layer 1: [  Hard-Coded Logic        ]  <- Boolean, zero-error
 ```
 
-| Layer | Use When | Example |
-|-------|----------|---------|
-| Hard-coded | Zero error tolerance, regulated | Path validation, budget enforcement |
-| Rule-based | Structured, repeatable tasks | Invoice parsing, file categorization |
-| AI Workflow | Need NLU in a pipeline | Email classification -> rule-based routing |
-| Autonomous | Unstructured, requires reasoning | Complex research, novel web tasks |
+| Layer | LLM Chooses This When | Example |
+|-------|----------------------|---------|
+| Hard-coded | Step has zero error tolerance | Path validation, budget enforcement |
+| Rule-based | Step is structured and repeatable | File move by extension, invoice parsing |
+| AI Workflow | Step needs NLU but outcome is structured | Email classification -> rule-based routing |
+| Autonomous | Step requires open-ended reasoning | Complex research, novel web tasks |
+
+**How the LLM uses the pyramid**: During planning, the LLM outputs each step with an `executionStrategy` field. For "organize files by type," the LLM plans: use rule-based automation (file extension → folder mapping). For "research competitors and write a summary," the LLM plans: use autonomous reasoning. The LLM makes this judgment because it understands the task — a routing layer without reasoning cannot.
+
+**Key insight**: 60-80% of steps in typical tasks CAN be deterministic. The LLM recognizes this during planning and delegates those steps to rule/hard-coded execution. This gives us near-100% accuracy on those steps while the LLM focuses its reasoning on the 20-40% that genuinely need it.
 
 **Deterministic State Machine (Guided Determinism)** - Inspired by Salesforce Agentforce:
 
@@ -670,7 +677,7 @@ Users see a streaming progress indicator during deep planning. The automation ro
 
 ### 4.1 Agent Orchestrator (The Brain)
 
-The orchestrator implements a reliability-first reasoning loop governed by a deterministic state machine with LLM intelligence at each state. This combines the structured execution of Salesforce Agentforce's "guided determinism" with the adaptive self-correction of Agent S2's proactive hierarchical planning.
+The orchestrator is an **LLM-first reasoning loop** where the model makes ALL decisions about what to do — which tools, MCPs, skills, operators, and execution strategies to use. The state machine governs execution safety (order, verification, rollback), not decision-making. This matches how every production agent system works: Claude Code, OpenAI CUA, Cursor, Browser Use, and SWE-agent all let the LLM decide tool selection.
 
 **Core Loop: Plan -> Ground -> Execute -> Verify -> Correct -> Learn**
 
@@ -700,23 +707,28 @@ The orchestrator implements a reliability-first reasoning loop governed by a det
 
 For each user task:
 
-1. **Plan** (Proactive Hierarchical Planning) - Manager model breaks task into subgoals. Plans are continuously refined after each successful subgoal, not just after failures.
-2. **Ground** (Mixture-of-Grounding) - Route to the right grounding expert: visual (vision model), textual (OCR), or structural (DOM/a11y tree) based on target type.
-3. **Execute** - Operator runs the action within state machine constraints, with checkpointing.
-4. **Verify** (Step-Level) - Verify each step immediately via screenshot diff, API response validation, or file check. Geometric budgeting allocates more verification to critical/irreversible steps.
-5. **Self-Correct** - On failure: Reflexion-style critique generates insight, backward correction checks prior subgoals, retry with correction or escalate.
-6. **Learn** - Successful workflows saved as templates. Failed attempts stored as Reflexion insights in long-term memory for future improvement.
+1. **Plan** (LLM decides everything) — The LLM receives: user intent, available tools (filtered ~20-30 by Tool Router), skill metadata (Level 1 summaries), current environment state, and Reflexion memory from past attempts. The LLM outputs a full plan specifying: which tools/MCPs to call, which operators to use, which skills to follow, which steps can be deterministic vs need reasoning, verification strategy per step, and risk assessment. If a relevant skill exists, the LLM can request its full instructions (Level 2 load). Plans are continuously refined after each successful subgoal.
+2. **Ground** (Mixture-of-Grounding) — For UI interaction steps, route to the right grounding expert: visual (vision model), textual (OCR), or structural (DOM/a11y tree). The LLM chooses the grounding strategy in the plan, but can be overridden by the grounding router if confidence is low.
+3. **Execute** — Operator runs the action within state machine constraints, with checkpointing. The LLM chose WHICH operator and tool; the state machine enforces HOW (safety, ordering, saga tracking).
+4. **Verify** (Step-Level) — Verify each step immediately via screenshot diff, API response validation, or file check. Geometric budgeting allocates more verification to critical/irreversible steps.
+5. **Self-Correct** — On failure: Reflexion-style critique generates insight, backward correction checks prior subgoals, retry with correction or escalate.
+6. **Learn** — Successful plans saved to planning cache. Failed attempts stored as Reflexion insights in long-term memory. The LLM uses both on future similar tasks.
 
 ```typescript
+// The LLM outputs this structured plan — it decides ALL of these fields
 interface AgentStep {
   id: string;
-  description: string;
-  operator: 'computer-use' | 'browser' | 'mcp' | 'filesystem' | 'shell';
-  delegateTo?: string;
+  description: string;                // What this step does (human-readable)
+  operator: 'computer-use' | 'browser' | 'mcp' | 'filesystem' | 'shell';  // LLM picks
+  tool?: string;                      // Specific MCP tool or action (LLM picks)
+  mcpServer?: string;                 // Which MCP server to use (LLM picks)
+  skillRef?: string;                  // Skill the LLM is following (LLM picks)
+  executionStrategy: 'hardcoded' | 'rule-based' | 'ai-workflow' | 'autonomous';  // LLM picks
+  delegateTo?: string;                // Sub-agent delegation (LLM picks)
   params: Record<string, unknown>;
-  verifyWith: 'screenshot-diff' | 'api-response' | 'file-check' | 'multi-model' | 'none';
-  groundingStrategy: 'visual' | 'textual' | 'structural' | 'auto';
-  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+  verifyWith: 'screenshot-diff' | 'api-response' | 'file-check' | 'multi-model' | 'none';  // LLM picks
+  groundingStrategy: 'visual' | 'textual' | 'structural' | 'auto';  // LLM picks
+  riskLevel: 'low' | 'medium' | 'high' | 'critical';  // LLM assesses
   reversible: boolean;
   compensationAction?: AgentStep;
   fallback?: AgentStep;
@@ -725,11 +737,13 @@ interface AgentStep {
 
 interface AgentPlan {
   goal: string;
+  reasoning: string;                  // LLM explains why it chose these tools/skills
   steps: AgentStep[];
   parallel_groups?: string[][];
-  checkpoints: string[];          // Step IDs where state is persisted
-  reflexionMemory: string[];      // Insights from past attempts
-  adaptivePlanVersion: number;    // Incremented on each plan refinement
+  checkpoints: string[];              // Step IDs where state is persisted
+  reflexionMemory: string[];          // Insights from past attempts (fed to LLM)
+  planningCacheHit: boolean;          // Whether this plan came from cache
+  adaptivePlanVersion: number;        // Incremented on each plan refinement
 }
 ```
 
@@ -772,7 +786,7 @@ Implements Agent S2's Mixture-of-Grounding architecture for maximum accuracy:
 - **Textual Grounding Expert**: OCR (Tesseract/system OCR) locates specific text sequences on screen. Used for text-heavy interfaces, forms, menus.
 - **Structural Grounding Expert**: DOM/accessibility tree for structured element access. Used for web apps, standard UI components, spreadsheets.
 - **Action executor** translates high-level actions into OS-level events via `nut.js`
-- The orchestrator's grounding router decides which expert to invoke per action
+- The LLM selects the grounding strategy per step in its plan (`groundingStrategy: 'visual' | 'textual' | 'structural' | 'auto'`). When set to `auto`, the system picks based on element type.
 
 ```
 Screenshot -> Grounding Router -> Expert Selection
@@ -828,35 +842,41 @@ interface MCPServerConfig {
 
 ### 4.5 Skills Engine (Progressive Disclosure + SKILL.md)
 
+Skills are **guidance documents for the LLM**, not rigid scripts. They tell the LLM "here's how to approach this kind of task" — but the LLM decides whether to follow the skill exactly, adapt it, or ignore it entirely based on context. This is how Claude Code's skills work: the skill content is loaded into context as instructions, and the LLM reasons about them.
+
 Skills follow the SKILL.md format (compatible with Composio/Claude ecosystem) with a **three-level progressive disclosure** system (from OpenClaw):
 
-**Level 1 — Metadata scanning (~100 tokens)**: At startup, only `name` + `description` from ALL installed skills are loaded into context. This prevents prompt bloating.
+**Level 1 — Metadata scanning (~100 tokens)**: At startup, only `name` + `description` from ALL installed skills are loaded into the LLM's context. The LLM sees these summaries during planning and decides which skills are relevant. This prevents prompt bloating.
 
-**Level 2 — Full instructions (<5k tokens)**: `SKILL.md` body loads only when the orchestrator determines relevance based on current task.
+**Level 2 — Full instructions (<5k tokens)**: When the LLM requests a skill (during planning), its full `SKILL.md` body is loaded into context. The LLM reads these instructions and incorporates them into its plan — but may adapt based on available tools and current state.
 
-**Level 3 — Executable assets**: Scripts, reference docs, and data files load only when actually needed during execution.
+**Level 3 — Executable assets**: Scripts, reference docs, and data files load only when the LLM references them during execution.
 
 ```markdown
 ---
 name: email-triage
 description: Automatically categorize and respond to emails when user asks about inbox management
 triggers: [schedule:hourly, manual]
-operators: [mcp:gmail, mcp:calendar]
+suggested_tools: [gmail.list_unread, gmail.label, gmail.archive, gmail.trash, calendar.get_today]
 model: planning
 ---
 
 # Email Triage Agent
 
-## Instructions
-1. Fetch unread emails from the last hour via `GmailServer:list_unread`
+## Guidance for the LLM
+When the user asks about inbox management, follow this approach:
+1. Fetch unread emails — use whatever email tool is available (Gmail MCP, Outlook MCP, etc.)
 2. Categorize each as: urgent, needs-response, FYI, spam
 3. For urgent: send desktop notification
-4. For needs-response: draft a reply using context from `CalendarServer:get_today`
-5. For FYI: archive via `GmailServer:archive` and add to daily digest
-6. For spam: move to trash via `GmailServer:trash`
+4. For needs-response: draft a reply (check calendar for context if available)
+5. For FYI: archive and add to daily digest
+6. For spam: move to trash
+
+Note: The LLM adapts these steps based on which MCP servers are actually connected.
+If Gmail MCP isn't available but Outlook MCP is, the LLM uses Outlook tools instead.
 ```
 
-**Skill + MCP Composition**: Skills provide procedural knowledge (HOW to do things), MCP provides tool access (WHAT to access). A single skill can chain multiple MCP tools, browser actions, and filesystem operations in a reliable sequence orchestrated by the agent's reasoning loop.
+**Skills as LLM context, not rigid scripts**: The skill says "fetch unread emails" not "call gmail.list_unread." The LLM maps the intent to the best available tool. If the user has Gmail connected, the LLM picks `gmail.list_unread`. If they have Outlook, it picks `outlook.get_messages`. This makes skills portable across different tool configurations.
 
 **Skill sources:**
 - Bundled (20+ core skills)
@@ -865,7 +885,7 @@ model: planning
 - Custom (users create their own)
 - AI-generated (describe what you want, AI writes the skill)
 
-**MCP Tool Router** (from Composio): A dynamic tool discovery system that searches for relevant tools across all connected MCP servers based on the current task — rather than loading all tools statically. This keeps context lean and focused.
+**MCP Tool Router** (context filter, not decision-maker): When the user has 500+ tools across many MCP servers, the Tool Router filters down to the ~20-30 most relevant tools for the current task. This is context management — keeping the LLM's tool list focused. The LLM then decides which of those 20-30 tools to actually use. Think of it as stocking a kitchen with the right ingredients; the chef (LLM) decides what to cook.
 
 ### 4.6 Voice Engine
 

@@ -2241,51 +2241,71 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 
 ---
 
-### Task 11: Agent Runtime (Orchestrator) with Reliability Stack
+### Task 11: Agent Runtime (Orchestrator) — LLM-First with Reliability Stack
+
+**Architecture principle**: The LLM decides ALL tool/MCP/skill/operator selection during planning. The state machine governs execution safety (order, verification, rollback), not decision-making. This matches how Claude Code, OpenAI CUA, Cursor, Browser Use, and SWE-agent all work.
 
 **Files:**
-- Create: `packages/agent-runtime/src/planner.ts` - Proactive Hierarchical Planning (Agent S2 pattern)
+- Create: `packages/agent-runtime/src/planner.ts` - LLM-first planning: assembles context (tools, skills, strategies, reflexion memory) and lets LLM output a full plan
+- Create: `packages/agent-runtime/src/tool-router.ts` - Context filter: narrows 500+ tools to ~20-30 relevant ones for the LLM
 - Create: `packages/agent-runtime/src/executor.ts` - State-machine-governed step execution engine
 - Create: `packages/agent-runtime/src/verifier.ts` - Multi-strategy result verification (screenshot diff, schema, multi-model)
 - Create: `packages/agent-runtime/src/self-corrector.ts` - Reflexion-style self-correction with memory
-- Create: `packages/agent-runtime/src/grounding-router.ts` - Mixture-of-Grounding routing (visual/textual/structural)
-- Create: `packages/agent-runtime/src/state-machine.ts` - Deterministic agent state machine
+- Create: `packages/agent-runtime/src/grounding-router.ts` - Mixture-of-Grounding execution (visual/textual/structural)
+- Create: `packages/agent-runtime/src/state-machine.ts` - Deterministic agent state machine (governs execution, not decisions)
 - Create: `packages/agent-runtime/src/circuit-breaker.ts` - Circuit breaker for external dependencies
 - Create: `packages/agent-runtime/src/saga-manager.ts` - Saga pattern for multi-step compensation
 - Create: `packages/agent-runtime/src/checkpoint-store.ts` - State checkpointing for crash recovery
 - Create: `packages/agent-runtime/src/reflexion-memory.ts` - Long-term failure insight storage
-- Create: `packages/agent-runtime/src/automation-router.ts` - Hybrid automation pyramid routing
+- Create: `packages/agent-runtime/src/execution-strategies.ts` - Registry of deterministic strategies the LLM can choose
 - Create: `packages/agent-runtime/src/orchestrator.ts` - Main orchestrator loop combining all above
 - Test: `packages/agent-runtime/src/__tests__/orchestrator.test.ts`
 - Test: `packages/agent-runtime/src/__tests__/state-machine.test.ts`
 - Test: `packages/agent-runtime/src/__tests__/circuit-breaker.test.ts`
 - Test: `packages/agent-runtime/src/__tests__/saga-manager.test.ts`
 - Test: `packages/agent-runtime/src/__tests__/self-corrector.test.ts`
-- Test: `packages/agent-runtime/src/__tests__/automation-router.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/tool-router.test.ts`
 
-**Key implementation - The Reliability-First Orchestrator Loop:**
+**Key implementation - The LLM-First Orchestrator Loop:**
 
 ```typescript
-// Simplified orchestrator pseudocode showing all 5 reliability layers
+// Simplified orchestrator pseudocode — the LLM decides EVERYTHING during planning
+// State machine governs execution safety, not decision-making
 
 async function executeTask(task: UserTask, config: AgentConfig): Promise<AgentRun> {
   const stateMachine = new AgentStateMachine();
   const sagaManager = new SagaManager();
   const reflexionMemory = await ReflexionMemory.load(task.type);
   const checkpointStore = new CheckpointStore();
+  const planningCache = new PlanningCache();
+  const costTracker = new CostTracker();
 
-  // Layer 2: Determine automation layer (hybrid pyramid)
-  const automationLayer = automationRouter.route(task);
-  if (automationLayer === 'hard_coded' || automationLayer === 'rule_based') {
-    return executeDeterministic(task, automationLayer);
-  }
+  // Check planning cache first — instant execution for known tasks
+  const cacheKey = planningCache.generateSignature(task.intent, task.context);
+  const cachedPlan = planningCache.lookup(cacheKey);
 
-  // Layer 3: Include reflexion insights from past failures
   stateMachine.transition('planning');
-  const plan = await planner.plan(task, {
-    reflexionInsights: reflexionMemory.getInsights(task.type),
-    model: config.modelOverrides?.planning ?? 'claude-sonnet',
-  });
+
+  // THE LLM DECIDES EVERYTHING: tools, MCPs, skills, operators, execution strategies
+  const plan = cachedPlan?.steps
+    ? { ...cachedPlan, planningCacheHit: true }
+    : await planner.plan(task, {
+        // Context assembled for the LLM:
+        availableTools: toolRouter.getRelevantTools(task.intent, 30),  // filtered 500 → 30
+        skillSummaries: skillEngine.getLevel1Summaries(),              // name + description only
+        executionStrategies: strategyRegistry.listForLLM(),            // deterministic options
+        reflexionInsights: reflexionMemory.getInsights(task.type),     // past failure lessons
+        environmentState: await getEnvironmentState(),                 // open apps, tabs, etc.
+        model: config.modelOverrides?.planning ?? 'claude-sonnet',
+      });
+
+  // If LLM referenced a skill, load its full instructions (Level 2)
+  for (const step of plan.steps) {
+    if (step.skillRef) {
+      const skillInstructions = await skillEngine.loadLevel2(step.skillRef);
+      // The LLM already incorporated this during planning
+    }
+  }
 
   for (const step of plan.steps) {
     checkpointStore.save(stateMachine.state, step.id, plan);
@@ -2355,12 +2375,12 @@ async function executeTask(task: UserTask, config: AgentConfig): Promise<AgentRu
 }
 ```
 
-**State Machine (guided determinism):**
+**State Machine (execution safety, not decision-making):**
 - idle -> planning -> grounding -> executing -> verifying
 - verifying -> completed (success) | self_correcting (failure)
 - self_correcting -> grounding (retry) | awaiting_approval (escalate) | compensating (unrecoverable)
 - compensating -> failed
-- Every transition is deterministic, LLMs operate WITHIN states
+- Every transition is deterministic. The LLM makes decisions WITHIN the planning state; the state machine enforces execution order and safety checks.
 
 **Circuit Breaker:**
 - CLOSED: Normal operation
@@ -2932,99 +2952,168 @@ git commit -m "feat: add reflexion memory for learning from failures and self-co
 
 ---
 
-### Task 21e: Reliability Infrastructure - Automation Router (Hybrid Pyramid)
+### Task 21e: Reliability Infrastructure - Execution Strategy Registry (Hybrid Pyramid)
 
 **Files:**
-- Create: `packages/agent-runtime/src/automation-router.ts`
-- Test: `packages/agent-runtime/src/__tests__/automation-router.test.ts`
+- Create: `packages/agent-runtime/src/execution-strategies.ts`
+- Test: `packages/agent-runtime/src/__tests__/execution-strategies.test.ts`
 
-**Step 1: Write automation router test**
+**Note**: This is NOT a pre-LLM routing layer. The LLM decides which execution strategy to use during planning. This module provides the actual execution engines (hard-coded, rule-based, AI workflow) that the LLM's plan can reference.
+
+**Step 1: Write execution strategy test**
 
 ```typescript
-// packages/agent-runtime/src/__tests__/automation-router.test.ts
+// packages/agent-runtime/src/__tests__/execution-strategies.test.ts
 import { describe, it, expect } from 'vitest';
-import { AutomationRouter } from '../automation-router.js';
+import { ExecutionStrategyRegistry, RuleBasedStrategy } from '../execution-strategies.js';
 
-describe('AutomationRouter', () => {
-  it('should route file organization to rule_based', () => {
-    const router = new AutomationRouter();
-    const result = router.route({ type: 'file_organize', params: { by: 'extension', path: '/tmp' } });
-    expect(result.layer).toBe('rule_based');
+describe('ExecutionStrategyRegistry', () => {
+  it('should register and retrieve a rule-based strategy', () => {
+    const registry = new ExecutionStrategyRegistry();
+    const fileOrganize = new RuleBasedStrategy('file-organize-by-ext', {
+      rules: [
+        { match: '*.pdf', action: 'move', destination: 'Documents/' },
+        { match: '*.jpg', action: 'move', destination: 'Images/' },
+        { match: '*.mp4', action: 'move', destination: 'Videos/' },
+      ],
+    });
+    registry.register(fileOrganize);
+
+    const retrieved = registry.get('file-organize-by-ext');
+    expect(retrieved).toBeDefined();
+    expect(retrieved!.type).toBe('rule_based');
   });
 
-  it('should route email classification to ai_workflow', () => {
-    const router = new AutomationRouter();
-    const result = router.route({ type: 'email_classify', params: { inbox: 'primary' } });
-    expect(result.layer).toBe('ai_workflow');
+  it('should execute a rule-based strategy deterministically', async () => {
+    const strategy = new RuleBasedStrategy('sort-files', {
+      rules: [
+        { match: '*.pdf', action: 'move', destination: 'Documents/' },
+        { match: '*.jpg', action: 'move', destination: 'Images/' },
+      ],
+    });
+
+    const result = await strategy.execute({ files: ['report.pdf', 'photo.jpg', 'readme.txt'] });
+    expect(result.actions).toEqual([
+      { file: 'report.pdf', action: 'move', destination: 'Documents/' },
+      { file: 'photo.jpg', action: 'move', destination: 'Images/' },
+    ]);
+    expect(result.unmatched).toEqual(['readme.txt']);
   });
 
-  it('should route web research to autonomous_agent', () => {
-    const router = new AutomationRouter();
-    const result = router.route({ type: 'web_research', params: { topic: 'competitors' } });
-    expect(result.layer).toBe('autonomous_agent');
+  it('should list available strategies for LLM context', () => {
+    const registry = new ExecutionStrategyRegistry();
+    registry.register(new RuleBasedStrategy('file-organize', { rules: [] }));
+    registry.register(new RuleBasedStrategy('invoice-parse', { rules: [] }));
+
+    // This summary is included in the LLM's planning context
+    const summaries = registry.listForLLM();
+    expect(summaries).toHaveLength(2);
+    expect(summaries[0]).toEqual({
+      id: 'file-organize',
+      type: 'rule_based',
+      description: 'Deterministic rule-based execution (99%+ accuracy)',
+    });
   });
 
-  it('should route path validation to hard_coded', () => {
-    const router = new AutomationRouter();
-    const result = router.route({ type: 'validate_path', params: { path: '/etc/passwd' } });
-    expect(result.layer).toBe('hard_coded');
-  });
+  it('should provide hardcoded strategies for safety checks', () => {
+    const registry = new ExecutionStrategyRegistry();
+    registry.registerHardcoded('path-validation', (path: string) => {
+      const dangerous = ['/etc/passwd', '/etc/shadow', '~/.ssh'];
+      return !dangerous.some(d => path.includes(d));
+    });
 
-  it('should default unknown tasks to autonomous_agent', () => {
-    const router = new AutomationRouter();
-    const result = router.route({ type: 'unknown_task', params: {} });
-    expect(result.layer).toBe('autonomous_agent');
+    const check = registry.getHardcoded('path-validation');
+    expect(check!('/home/user/file.txt')).toBe(true);
+    expect(check!('/etc/passwd')).toBe(false);
   });
 });
 ```
 
-**Step 2: Implement AutomationRouter**
+**Step 2: Implement ExecutionStrategyRegistry**
 
 ```typescript
-// packages/agent-runtime/src/automation-router.ts
-import type { AutomationLayer, AutomationRouting } from '@heyworkly/core';
+// packages/agent-runtime/src/execution-strategies.ts
 
-interface TaskInput {
-  type: string;
-  params: Record<string, unknown>;
+export interface StrategyRule {
+  match: string;  // glob pattern
+  action: string;
+  destination: string;
 }
 
-const ROUTING_RULES: AutomationRouting[] = [
-  // Layer 1: Hard-coded (zero-error, boolean logic)
-  { taskPattern: 'validate_path', layer: 'hard_coded', confidence: 1.0 },
-  { taskPattern: 'validate_budget', layer: 'hard_coded', confidence: 1.0 },
-  { taskPattern: 'check_permission', layer: 'hard_coded', confidence: 1.0 },
+export interface RuleBasedConfig {
+  rules: StrategyRule[];
+}
 
-  // Layer 2: Rule-based (structured, repeatable)
-  { taskPattern: 'file_organize', layer: 'rule_based', confidence: 0.95 },
-  { taskPattern: 'file_backup', layer: 'rule_based', confidence: 0.95 },
-  { taskPattern: 'cron_trigger', layer: 'rule_based', confidence: 1.0 },
+export interface StrategyResult {
+  actions: Array<{ file: string; action: string; destination: string }>;
+  unmatched: string[];
+}
 
-  // Layer 3: AI Workflow (NLU + deterministic pipeline)
-  { taskPattern: 'email_classify', layer: 'ai_workflow', confidence: 0.9 },
-  { taskPattern: 'email_triage', layer: 'ai_workflow', confidence: 0.85 },
-  { taskPattern: 'document_summarize', layer: 'ai_workflow', confidence: 0.85 },
+export interface StrategySummary {
+  id: string;
+  type: 'hard_coded' | 'rule_based';
+  description: string;
+}
 
-  // Layer 4: Autonomous Agent (unstructured, requires reasoning)
-  { taskPattern: 'web_research', layer: 'autonomous_agent', confidence: 0.7 },
-  { taskPattern: 'form_fill', layer: 'autonomous_agent', confidence: 0.6 },
-  { taskPattern: 'complex_workflow', layer: 'autonomous_agent', confidence: 0.5 },
-];
+export class RuleBasedStrategy {
+  readonly type = 'rule_based' as const;
 
-export class AutomationRouter {
-  private rules: AutomationRouting[];
+  constructor(
+    readonly id: string,
+    private config: RuleBasedConfig,
+  ) {}
 
-  constructor(customRules?: AutomationRouting[]) {
-    this.rules = customRules ?? ROUTING_RULES;
+  async execute(input: { files: string[] }): Promise<StrategyResult> {
+    const actions: StrategyResult['actions'] = [];
+    const unmatched: string[] = [];
+
+    for (const file of input.files) {
+      const rule = this.config.rules.find(r => {
+        const ext = r.match.replace('*', '');
+        return file.endsWith(ext);
+      });
+      if (rule) {
+        actions.push({ file, action: rule.action, destination: rule.destination });
+      } else {
+        unmatched.push(file);
+      }
+    }
+
+    return { actions, unmatched };
   }
 
-  route(task: TaskInput): AutomationRouting {
-    const match = this.rules.find((r) => task.type.includes(r.taskPattern));
-    return match ?? { taskPattern: task.type, layer: 'autonomous_agent', confidence: 0.5 };
+  toSummary(): StrategySummary {
+    return {
+      id: this.id,
+      type: 'rule_based',
+      description: 'Deterministic rule-based execution (99%+ accuracy)',
+    };
+  }
+}
+
+export class ExecutionStrategyRegistry {
+  private strategies = new Map<string, RuleBasedStrategy>();
+  private hardcoded = new Map<string, (...args: unknown[]) => unknown>();
+
+  register(strategy: RuleBasedStrategy): void {
+    this.strategies.set(strategy.id, strategy);
   }
 
-  addRule(rule: AutomationRouting): void {
-    this.rules.unshift(rule); // Higher priority for custom rules
+  get(id: string): RuleBasedStrategy | undefined {
+    return this.strategies.get(id);
+  }
+
+  registerHardcoded(id: string, fn: (...args: unknown[]) => unknown): void {
+    this.hardcoded.set(id, fn);
+  }
+
+  getHardcoded(id: string): ((...args: unknown[]) => unknown) | undefined {
+    return this.hardcoded.get(id);
+  }
+
+  // Included in LLM's planning context so it knows what deterministic strategies are available
+  listForLLM(): StrategySummary[] {
+    return Array.from(this.strategies.values()).map(s => s.toSummary());
   }
 }
 ```
@@ -3034,7 +3123,7 @@ export class AutomationRouter {
 ```bash
 cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
 git add packages/agent-runtime/
-git commit -m "feat: add automation router for hybrid pyramid (deterministic-first task routing)"
+git commit -m "feat: add execution strategy registry for hybrid pyramid (LLM picks strategy during planning)"
 ```
 
 ---
