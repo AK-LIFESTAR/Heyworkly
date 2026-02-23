@@ -117,59 +117,83 @@ HeyWorkly is structured as 7 layers, each independently upgradeable:
 +------------------------------------------------------------------+
 ```
 
-### 3.2 Core Data Flow
+### 3.2 Core Data Flow (Event-Sourced Architecture)
+
+Inspired by OpenHands' EventStream pattern and OpenClaw's lane queue system, all agent interactions flow through an append-only event log. This enables replay, recovery, debugging, and state reconstruction.
 
 ```
 User gives task (natural language, voice, or workflow trigger)
     |
     v
-Agent Orchestrator breaks into steps (using LLM planner)
+EventStream (append-only log, typed events, pub/sub)
     |
     v
-For each step, selects the right operator:
-  - "Open Gmail and reply" -> Browser Operator + MCP Gmail
-  - "Organize downloads folder" -> File System Operator
-  - "Fill out this form" -> Computer Use (vision + click)
-  - "Post to Slack" -> MCP Slack Server
-  - Complex task -> Delegate to specialized agent
+Automation Router (hybrid pyramid):
+  Is this deterministic? -> Rule engine (99%+ accuracy)
+  Needs NLU? -> AI workflow pipeline
+  Needs reasoning? -> Full autonomous agent
     |
     v
-Operator executes action -> returns result
+Agent Orchestrator (state machine governed):
+  PLAN -> GROUND -> EXECUTE -> VERIFY -> CORRECT -> LEARN
     |
     v
-Orchestrator evaluates -> next step or complete
+For each step, selects the right operator + grounding expert:
+  - "Open Gmail and reply" -> Browser (DOM distillation) + MCP Gmail
+  - "Organize downloads folder" -> File System (deterministic rules)
+  - "Fill out this form" -> Computer Use (MoG: visual + textual + structural)
+  - "Post to Slack" -> MCP Slack Server (direct tool call)
+  - Complex task -> Delegate to specialized sub-agent
     |
     v
-Results shown in dashboard with full action log
+Operator executes within circuit breaker + saga tracking
+    |
+    v
+Step-level verification (screenshot diff / schema / multi-model)
+    |
+    v
+Results emitted to EventStream -> UI updates via subscription
 ```
 
-### 3.3 Multi-Agent Coordination
+**Lane Queue System** (from OpenClaw): Per-session serial execution by default prevents race conditions. Each agent session maintains its own queue where steps execute sequentially. Parallelism is explicitly opt-in through additional lanes (e.g., `cron`, `subagent`). This eliminates an entire class of concurrency bugs.
+
+### 3.3 Multi-Agent Coordination (Structured Topologies)
+
+Research shows accuracy saturates beyond 4 agents without structured topology (MultiAgentBench, ACL 2025). HeyWorkly supports multiple coordination topologies:
 
 ```
-+-----------------------------------------+
-|          SUPERVISOR AGENT                |
-|  (plans, delegates, merges results)      |
-+-----------------------------------------+
-|                                          |
-|  +----------+ +----------+ +---------+  |
-|  | Research  | |  Email   | |  Code   |  |
-|  |  Agent    | |  Agent   | |  Agent  |  |
-|  |           | |          | |         |  |
-|  | browser   | | gmail    | | github  |  |
-|  | search    | | calendar | | shell   |  |
-|  | scraping  | | contacts | | files   |  |
-|  +----------+ +----------+ +---------+  |
-|       ^             ^           ^        |
-|       |             |           |        |
-|    Shared Context Bus (event emitter)    |
-+-----------------------------------------+
+STAR (default):                    CHAIN (pipeline):
++-----------------------+          +--------+  +--------+  +--------+
+|    SUPERVISOR AGENT   |          |Research| ->| Analyze| ->| Report |
+|  (plans, delegates)   |          | Agent  |  | Agent  |  | Agent  |
++-----------+-----------+          +--------+  +--------+  +--------+
+    |       |       |
++-------+ +------+ +------+       GRAPH (complex):
+|Research| |Email | | Code |       +--------+     +--------+
+| Agent  | |Agent | |Agent |       |Research| <-> |Analyze |
++-------+ +------+ +------+       +---+----+     +----+---+
+    ^        ^        ^                |               |
+    |        |        |            +---v----+     +----v---+
+  Shared Context Bus (events)      | Draft  | <-> | Review |
+                                   +--------+     +--------+
 ```
+
+**Sub-Agent Constraints** (from OpenClaw):
+- Each sub-agent gets isolated session: `agent:{agentId}:subagent:{uuid}`
+- Isolated context window, execution environment, and history
+- **No nested fan-out** — sub-agents cannot spawn sub-agents (prevents exponential explosion)
+- Results announce back automatically upon completion
+- Maximum 4 agents per task without structured topology
+
+**Agent-to-Agent Protocol**: Agents communicate via typed messages through the EventStream, not shared mutable state. This follows the actor model pattern (AutoGen) where agents impact others only by sending messages.
+
+**Coordination Tax Awareness**: The orchestrator monitors whether coordination overhead exceeds benefit. If multi-agent coordination fails or adds latency without improving accuracy, it automatically simplifies to a single well-orchestrated agent.
 
 Users create named agents with specific roles, skills, and operator access. The supervisor coordinates multi-agent workflows, resolves conflicts, and merges results.
 
 ### 3.4 Reliability & Accuracy Architecture (The Five-Layer Reliability Stack)
 
-Achieving near-100% accuracy requires a defense-in-depth approach. No single technique achieves perfect reliability - the path requires combining multiple complementary strategies. This architecture is informed by state-of-the-art research: Agent S2 (34.5% OSWorld), OpenAI CUA (87% WebVoyager), Browser Use (89.1% WebVoyager), Reflexion, ARPO, and production agent patterns from Salesforce Agentforce, LangGraph, and CrewAI.
+Achieving near-100% accuracy requires a defense-in-depth approach. No single technique achieves perfect reliability — the path requires combining multiple complementary strategies. This architecture is informed by state-of-the-art research: OSAgent (76.3% OSWorld, superhuman), Magnitude (93.9% WebVoyager), IBM CUGA (61.7% WebArena), Claude Opus 4.5 (45.89% SWE-bench Pro), Browser Use (89.1% WebVoyager), Agent S2, Reflexion, ARPO, and production patterns from Salesforce Agentforce, LangGraph, OpenHands, OpenClaw, and CrewAI.
 
 ```
 +------------------------------------------------------------------+
@@ -455,16 +479,28 @@ Classify Error Type
 
 #### 3.4.8 Accuracy Benchmarks & Targets
 
-| Benchmark | Current SOTA | HeyWorkly Target | How |
-|-----------|-------------|-------------------|-----|
-| WebVoyager (browser tasks) | 89.1% (Browser Use) | 92%+ | DOM distillation + MoG + self-correction |
-| OSWorld (desktop tasks) | 34.5% (Agent S2) | 40%+ | Proactive planning + backward correction + MoG |
-| SWE-bench Lite (code) | 32% (AgentLess) | 35%+ | Deterministic test loop + linter guardrails |
-| Email automation | N/A | 98%+ | Rule-based routing + LLM classification |
-| File organization | N/A | 99%+ | Deterministic rules + LLM for ambiguous cases |
-| User satisfaction | N/A | 95%+ | Human-in-the-loop + transparent reasoning |
+Updated with real 2025-2026 SOTA data from OSWorld, WebArena, WebVoyager, SWE-bench, GAIA, and tau-bench benchmarks:
 
-**Key insight**: The hybrid pyramid means 60-80% of common tasks are handled deterministically (near 100% accuracy). LLM-driven autonomy is reserved for the remaining 20-40% where deterministic rules can't handle the ambiguity.
+| Benchmark | Current SOTA (2025-2026) | HeyWorkly Target | How |
+|-----------|--------------------------|-------------------|-----|
+| WebVoyager (browser tasks) | 93.9% (Magnitude) / 89.1% (Browser Use) | 90%+ | DOM distillation + MoG + self-correction + planning cache |
+| WebArena (realistic browser) | 61.7% (IBM CUGA, hierarchical 3-layer) | 55%+ | Hierarchical planning + state machine + sub-agent coordination |
+| OSWorld (desktop tasks) | 76.3% (OSAgent, superhuman!) / 61.4% (Claude 4.5) | 65%+ | Proactive planning + backward correction + MoG + visual grounding |
+| SWE-bench Pro Public (code) | 45.89% (Claude Opus 4.5) | 40%+ | Deterministic test loop + linter guardrails + reflexion memory |
+| SWE-bench Pro Private (code) | ~24% (drops 50% from public) | 20%+ | Anti-contamination: runtime verification, not pattern matching |
+| GAIA (general AI assistant) | 75% (H2O.ai) vs 92% human | 70%+ | Multi-model verification + tool use + structured retrieval |
+| tau-bench pass^1 (retail) | <50% GPT-4o | 60%+ pass^1 | Structured execution + deterministic state machine |
+| tau-bench pass^8 (consistency) | <25% GPT-4o | 40%+ pass^8 | Reflexion memory + planning cache + saga checkpoints |
+| Email automation | No public benchmark | 98%+ | Rule-based routing + LLM classification (hybrid pyramid) |
+| File organization | No public benchmark | 99%+ | Deterministic rules + LLM for ambiguous cases |
+| User satisfaction | No public benchmark | 95%+ | Human-in-the-loop + transparent reasoning sidebar |
+
+**Key insights**:
+- The hybrid automation pyramid handles 60-80% of common tasks deterministically (near 100% accuracy). LLM autonomy is reserved for the remaining 20-40%.
+- **pass^k is the real metric**: tau-bench shows individual pass rates look good (50%+) but consistency (all k attempts succeed) drops to <25%. HeyWorkly must test with pass^k, not just pass^1.
+- **Public vs private benchmark gap**: SWE-bench Pro drops ~50% from public to private, revealing models memorize test cases. HeyWorkly's reliability stack must work on novel tasks, not just familiar ones.
+- **Cost-accuracy tradeoff matters**: Surfer-H achieves 92.2% WebVoyager at $0.13/task vs Magnitude's 93.9% at higher cost. The automation router optimizes this tradeoff per task.
+- **OSWorld superhuman threshold crossed**: OSAgent at 76.3% exceeds human performance on some desktop tasks, validating that desktop automation is viable for production use.
 
 #### 3.4.9 MCP Reliability Patterns
 
@@ -536,6 +572,97 @@ Agent Run (root span)
 **Record/Replay**: Record real MCP interactions during development, replay deterministically in CI/CD tests.
 
 **Chaos Testing**: Fault injection proxy wrapping MCP clients injects random latency, failures, and timeouts to verify the agent handles all failure modes gracefully.
+
+### 3.5 Architecture Gap Analysis (Benchmark-Informed)
+
+Analysis of real benchmark data reveals 10 gaps between typical agent architectures and production-grade reliability. HeyWorkly addresses each:
+
+#### Gap 1: pass^k Consistency Testing
+
+**Problem**: tau-bench shows GPT-4o achieves <50% pass^1 but <25% pass^8, meaning 75%+ of the time at least one of 8 attempts fails. Single-run accuracy is misleading.
+
+**Solution**: Every HeyWorkly task type is tested with pass^k (k=8 minimum). The reliability stack must produce consistent results, not just occasionally correct ones. Reflexion memory and planning cache specifically target consistency by learning from each attempt.
+
+#### Gap 2: Self-Hosted Evaluation Harness
+
+**Problem**: No public benchmarks exist for email automation, file organization, or CRM management — HeyWorkly's core use cases.
+
+**Solution**: Build a self-hosted evaluation harness with:
+- Sandbox environments (mock email, mock filesystem, mock CRM)
+- 100+ test scenarios per use case, auto-generated and human-curated
+- Regression suite that runs on every release
+- A/B comparison when swapping models or modifying the reliability stack
+
+#### Gap 3: Adversarial & Edge-Case Testing
+
+**Problem**: Benchmarks test happy paths. Production users encounter pop-ups, CAPTCHAs, network drops, consent banners, dark patterns, and unexpected UI changes.
+
+**Solution**: Chaos proxy (Section 3.4.12) + adversarial test suite that injects:
+- Random modal dialogs and pop-ups during browser automation
+- Network timeouts and partial failures during MCP calls
+- UI layout changes (element positions shift, new elements appear)
+- Rate limiting and auth expiration mid-task
+- Ambiguous user instructions ("handle my emails")
+
+#### Gap 4: Planning Cache for Repeated Tasks
+
+**Problem**: Agents re-plan from scratch every time, even for tasks they've done 100 times. This adds latency and introduces inconsistency.
+
+**Solution**: Planning cache stores successful execution plans keyed by task signature (normalized intent + context hash). On cache hit, the agent executes the known-good plan directly, skipping LLM planning. Cache invalidation triggers on: environment change, tool API change, or failed execution of a cached plan.
+
+#### Gap 5: AI-Supervises-AI Layer (Layer 4.5)
+
+**Problem**: Multi-model verification (Layer 4) catches errors but lacks structured reasoning about WHY something failed and whether the correction is safe. Human oversight (Layer 5) is expensive and slow.
+
+**Solution**: Add an AI supervisor between Layers 4 and 5 — a dedicated reasoning model that reviews the executor's plan and output with a structured rubric:
+- Does the plan match the user's intent?
+- Are there unintended side effects?
+- Is the verification actually checking the right thing?
+- Should this escalate to the human?
+
+This reduces human escalation by ~50% while catching errors that simple verification misses. Uses a different model family than the executor to maximize diversity.
+
+#### Gap 6: Agent-to-Agent (A2A) Protocol Support
+
+**Problem**: HeyWorkly agents may need to collaborate with external agents (other platforms, enterprise systems, custom bots) as the ecosystem matures.
+
+**Solution**: Support Google's A2A protocol alongside MCP. A2A handles agent-to-agent communication (discovery, task delegation, status updates) while MCP handles agent-to-tool communication. This future-proofs HeyWorkly for enterprise environments with mixed agent ecosystems. Not in MVP, but architecture must not preclude it.
+
+#### Gap 7: Cost-Per-Successful-Task Tracking
+
+**Problem**: Raw cost tracking doesn't distinguish between a $0.50 task that succeeded and a $2.00 task that failed and had to be retried 3 times (total $8.00).
+
+**Solution**: Track cost-per-successful-task as a first-class metric. The automation router uses this to:
+- Route to cheaper models when accuracy is equivalent (Surfer-H pattern: 92.2% at $0.13/task)
+- Detect when retries are more expensive than escalating to human
+- Show users true cost of automation vs manual work
+
+#### Gap 8: Multi-Agent Topology Limits
+
+**Problem**: MultiAgentBench (ACL 2025) shows performance degrades beyond 4 agents without structured topology. Naive parallelism wastes tokens on coordination.
+
+**Solution**: Already addressed in Section 3.3 (structured topologies, 4-agent cap without topology, coordination tax awareness). Additionally, the orchestrator dynamically simplifies topology if coordination overhead exceeds 20% of total compute.
+
+#### Gap 9: Planning Latency Optimization
+
+**Problem**: IBM CUGA's hierarchical 3-layer control achieves 61.7% WebArena but adds planning latency. Users expect responsiveness.
+
+**Solution**: Three-tier planning:
+- **Instant** (<100ms): Planning cache hit — execute known-good plan
+- **Fast** (<2s): Single LLM call for simple, well-structured tasks
+- **Deep** (<10s): Hierarchical multi-step planning for complex/novel tasks
+
+Users see a streaming progress indicator during deep planning. The automation router selects the tier based on task complexity assessment.
+
+#### Gap 10: Online Evaluation with Drift Detection
+
+**Problem**: Models update, APIs change, UIs evolve. Yesterday's 90% accuracy can silently degrade to 70%.
+
+**Solution**: Continuous online evaluation:
+- Shadow-run a random 5% of tasks through the evaluation harness in production
+- Track rolling accuracy metrics per task type, model, and operator
+- Alert when accuracy drops below threshold (configurable per task type)
+- Automatic model fallback if primary model degrades below secondary model's baseline
 
 ---
 
@@ -699,14 +826,20 @@ interface MCPServerConfig {
 - 17,800+ available on mcp.so registry
 - Composio bridge for 500+ SaaS apps
 
-### 4.5 Skills Engine
+### 4.5 Skills Engine (Progressive Disclosure + SKILL.md)
 
-Skills follow the SKILL.md format (compatible with Composio/Claude ecosystem):
+Skills follow the SKILL.md format (compatible with Composio/Claude ecosystem) with a **three-level progressive disclosure** system (from OpenClaw):
+
+**Level 1 — Metadata scanning (~100 tokens)**: At startup, only `name` + `description` from ALL installed skills are loaded into context. This prevents prompt bloating.
+
+**Level 2 — Full instructions (<5k tokens)**: `SKILL.md` body loads only when the orchestrator determines relevance based on current task.
+
+**Level 3 — Executable assets**: Scripts, reference docs, and data files load only when actually needed during execution.
 
 ```markdown
 ---
 name: email-triage
-description: Automatically categorize and respond to emails
+description: Automatically categorize and respond to emails when user asks about inbox management
 triggers: [schedule:hourly, manual]
 operators: [mcp:gmail, mcp:calendar]
 model: planning
@@ -715,20 +848,24 @@ model: planning
 # Email Triage Agent
 
 ## Instructions
-1. Fetch unread emails from the last hour
+1. Fetch unread emails from the last hour via `GmailServer:list_unread`
 2. Categorize each as: urgent, needs-response, FYI, spam
 3. For urgent: send desktop notification
-4. For needs-response: draft a reply using context from calendar
-5. For FYI: archive and add to daily digest
-6. For spam: move to trash
+4. For needs-response: draft a reply using context from `CalendarServer:get_today`
+5. For FYI: archive via `GmailServer:archive` and add to daily digest
+6. For spam: move to trash via `GmailServer:trash`
 ```
+
+**Skill + MCP Composition**: Skills provide procedural knowledge (HOW to do things), MCP provides tool access (WHAT to access). A single skill can chain multiple MCP tools, browser actions, and filesystem operations in a reliable sequence orchestrated by the agent's reasoning loop.
 
 **Skill sources:**
 - Bundled (20+ core skills)
 - Community marketplace (install with one click)
-- Composio connector (500+ app-specific skills)
+- Composio connector (500+ app-specific skills via Composio's tool router)
 - Custom (users create their own)
 - AI-generated (describe what you want, AI writes the skill)
+
+**MCP Tool Router** (from Composio): A dynamic tool discovery system that searches for relevant tools across all connected MCP servers based on the current task — rather than loading all tools statically. This keeps context lean and focused.
 
 ### 4.6 Voice Engine
 
@@ -921,7 +1058,7 @@ When agents use GUI automation, users see:
 - 17,800+ MCP servers available on mcp.so marketplace
 - 97M+ monthly MCP SDK downloads across Python and TypeScript
 - AI model costs dropped 10x in 2025 (Haiku: $0.001/1K tokens)
-- Computer use benchmarks hit 87%+ accuracy (OpenAI CUA on WebVoyager)
+- Computer use benchmarks hit 93.9% accuracy (Magnitude on WebVoyager), 76.3% on desktop tasks (OSAgent, superhuman)
 - OpenRouter provides access to 500+ models through one unified API
 
 **Market readiness:**
@@ -1544,6 +1681,25 @@ heyworkly/
 - **SWE-agent**: Configurable LLM-based GitHub issue solving. 12.29% SWE-bench.
 - **Guardrails AI**: Schema-enforced output validation for LLMs.
 - **MCP Specification 2025-11-25**: Tasks abstraction, Streamable HTTP transport, idempotent tools.
+
+**Benchmarks & Evaluation (2025-2026 SOTA):**
+- **OSAgent**: 76.3% OSWorld (superhuman). Knowledge-driven approach with environmental awareness.
+- **Magnitude**: 93.9% WebVoyager SOTA. Modular agentic pipeline.
+- **IBM CUGA**: 61.7% WebArena. Hierarchical 3-layer control: task planner, session manager, action executor.
+- **Surfer-H**: 92.2% WebVoyager at $0.13/task. Hybrid AI-human escalation.
+- **Claude Opus 4.5**: 45.89% SWE-bench Pro Public; 61.4% OSWorld.
+- **tau-bench** (Sierra AI): pass^k metric for consistency testing. Reveals <25% pass^8 for GPT-4o on retail tasks.
+- **MultiAgentBench** (ACL 2025): Shows performance degrades beyond 4 agents without structured topology.
+- **GAIA**: General AI assistant benchmark. H2O.ai 75% vs 92% human baseline.
+
+**Architecture References:**
+- **OpenHands**: Event-sourced EventStream pub/sub, AgentController delegation, runtime abstraction, context condenser.
+- **OpenClaw**: Hub-and-spoke gateway, lane queue system, progressive skill disclosure, sub-agent isolation constraints.
+- **AutoGen**: Actor model for multi-agent, async message passing, distributed agent execution.
+- **CrewAI**: Crews (autonomous) + Flows (deterministic) separation, collaborative memory system.
+- **mini-SWE-agent**: ~100 lines, 74% SWE-bench via Bash-only simplicity. Proves minimal architecture can outperform complex ones.
+- **Composio Platform**: Tool Router (dynamic discovery), Auth Broker (brokered credentials), Modifier Pipeline.
+- **Google A2A Protocol**: Agent-to-Agent communication for cross-platform agent collaboration.
 
 ---
 

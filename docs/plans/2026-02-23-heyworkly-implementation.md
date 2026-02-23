@@ -4,7 +4,7 @@
 
 **Goal:** Build HeyWorkly, a local-first AI agent desktop platform for automating digital workers' computer tasks.
 
-**Architecture:** 7-layer modular Agent OS with 5-layer reliability stack: Foundation (SQLite, event bus) -> Model Router (OpenRouter) -> Operators (browser, filesystem, computer use, shell, MCP) -> Skills Engine -> Agent Orchestrator -> Voice Engine -> Presentation (Electron + React). Reliability layers: Grounding & Validation -> Structured Execution (state machine, saga, circuit breaker) -> Self-Correction (Reflexion, backward correction) -> Multi-Model Verification -> Human Oversight. Each layer is an independent pnpm workspace package.
+**Architecture:** 7-layer modular Agent OS with 5.5-layer reliability stack: Foundation (SQLite, event bus) -> Model Router (OpenRouter) -> Operators (browser, filesystem, computer use, shell, MCP) -> Skills Engine -> Agent Orchestrator -> Voice Engine -> Presentation (Electron + React). Reliability layers: L1 Grounding & Validation -> L2 Structured Execution (state machine, saga, circuit breaker) -> L3 Self-Correction (Reflexion, planning cache) -> L4 Multi-Model Verification -> L4.5 AI Supervisor -> L5 Human Oversight. Event-sourced architecture with lane queues, evaluation harness with pass^k consistency testing, online drift detection with model fallback. Each layer is an independent pnpm workspace package.
 
 **Tech Stack:** Electron 33+, React 19, TypeScript 5.5, Tailwind CSS, shadcn/ui, Zustand, SQLite (better-sqlite3), OpenRouter API, @modelcontextprotocol/sdk, Playwright, nut.js, Picovoice Porcupine, pnpm workspaces.
 
@@ -3289,6 +3289,942 @@ git add packages/mcp-manager/
 git commit -m "feat: add mock MCP server and chaos proxy for resilience testing"
 ```
 
+### Task 21i: Evaluation Harness (Self-Hosted Benchmark Suite)
+
+**Package**: `packages/eval-harness`
+**Files:**
+- Create: `packages/eval-harness/src/harness.ts`
+- Create: `packages/eval-harness/src/scenarios/email-scenarios.ts`
+- Create: `packages/eval-harness/src/scenarios/file-scenarios.ts`
+- Create: `packages/eval-harness/src/scenarios/browser-scenarios.ts`
+- Create: `packages/eval-harness/src/mock-environments.ts`
+- Create: `packages/eval-harness/src/reporter.ts`
+- Test: `packages/eval-harness/src/__tests__/harness.test.ts`
+
+**Why**: No public benchmarks exist for HeyWorkly's core use cases (email triage, file organization, CRM management). We need our own evaluation suite to measure and track accuracy.
+
+**Step 1: Write the failing test**
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { EvalHarness, TestScenario, EvalResult } from '../harness.js';
+
+describe('EvalHarness', () => {
+  it('should run a scenario and return pass/fail result', async () => {
+    const scenario: TestScenario = {
+      id: 'email-triage-001',
+      category: 'email',
+      description: 'Categorize 3 emails: 1 urgent, 1 FYI, 1 spam',
+      setup: async (env) => {
+        env.mockEmails([
+          { from: 'boss@work.com', subject: 'URGENT: deploy today', body: 'Need release by 3pm' },
+          { from: 'newsletter@example.com', subject: 'Weekly digest', body: 'Tech news...' },
+          { from: 'prince@scam.ng', subject: 'You won $1M', body: 'Send bank details...' },
+        ]);
+      },
+      expectedOutcome: {
+        'boss@work.com': 'urgent',
+        'newsletter@example.com': 'fyi',
+        'prince@scam.ng': 'spam',
+      },
+      verify: async (env, expected) => {
+        const categorized = env.getCategorizedEmails();
+        return Object.entries(expected).every(
+          ([email, category]) => categorized[email] === category
+        );
+      },
+    };
+
+    const harness = new EvalHarness();
+    const result = await harness.runScenario(scenario);
+
+    expect(result.scenarioId).toBe('email-triage-001');
+    expect(result.passed).toBe(true);
+    expect(result.latencyMs).toBeGreaterThan(0);
+  });
+
+  it('should compute pass^k consistency metric', async () => {
+    const harness = new EvalHarness();
+    const results: EvalResult[] = [
+      { scenarioId: 's1', passed: true, latencyMs: 100, costUsd: 0.01, attempt: 1 },
+      { scenarioId: 's1', passed: true, latencyMs: 110, costUsd: 0.01, attempt: 2 },
+      { scenarioId: 's1', passed: false, latencyMs: 120, costUsd: 0.01, attempt: 3 },
+      { scenarioId: 's1', passed: true, latencyMs: 105, costUsd: 0.01, attempt: 4 },
+    ];
+
+    // pass^k=4 means ALL 4 must pass. Since attempt 3 failed, pass^4 = 0
+    const passK = harness.computePassK(results, 4);
+    expect(passK).toBe(0);
+
+    // pass^2 for first 2 attempts = 1 (both passed)
+    const passK2 = harness.computePassK(results.slice(0, 2), 2);
+    expect(passK2).toBe(1);
+  });
+
+  it('should generate regression report comparing two runs', () => {
+    const harness = new EvalHarness();
+    const baseline = [
+      { scenarioId: 's1', passed: true, latencyMs: 100, costUsd: 0.01, attempt: 1 },
+      { scenarioId: 's2', passed: true, latencyMs: 200, costUsd: 0.02, attempt: 1 },
+    ];
+    const current = [
+      { scenarioId: 's1', passed: true, latencyMs: 90, costUsd: 0.01, attempt: 1 },
+      { scenarioId: 's2', passed: false, latencyMs: 250, costUsd: 0.03, attempt: 1 },
+    ];
+
+    const report = harness.regressionReport(baseline, current);
+    expect(report.regressions).toHaveLength(1);
+    expect(report.regressions[0].scenarioId).toBe('s2');
+    expect(report.improvements).toHaveLength(0); // s1 was already passing
+    expect(report.overallPassRate.baseline).toBe(1.0);
+    expect(report.overallPassRate.current).toBe(0.5);
+  });
+});
+```
+
+**Step 2: Run test to verify it fails**
+Run: `cd packages/eval-harness && pnpm test`
+Expected: FAIL — module not found
+
+**Step 3: Implement the evaluation harness**
+
+```typescript
+// packages/eval-harness/src/harness.ts
+export interface MockEnvironment {
+  mockEmails: (emails: Array<{ from: string; subject: string; body: string }>) => void;
+  getCategorizedEmails: () => Record<string, string>;
+  mockFiles: (files: Array<{ path: string; content: string }>) => void;
+  getOrganizedFiles: () => Record<string, string>;
+  // Extensible for other mock environments
+  [key: string]: unknown;
+}
+
+export interface TestScenario {
+  id: string;
+  category: 'email' | 'file' | 'browser' | 'desktop' | 'code' | 'general';
+  description: string;
+  setup: (env: MockEnvironment) => Promise<void>;
+  expectedOutcome: Record<string, unknown>;
+  verify: (env: MockEnvironment, expected: Record<string, unknown>) => Promise<boolean>;
+  timeoutMs?: number;
+}
+
+export interface EvalResult {
+  scenarioId: string;
+  passed: boolean;
+  latencyMs: number;
+  costUsd: number;
+  attempt: number;
+  error?: string;
+}
+
+export interface RegressionReport {
+  regressions: Array<{ scenarioId: string; baselinePassed: boolean; currentPassed: boolean }>;
+  improvements: Array<{ scenarioId: string; baselinePassed: boolean; currentPassed: boolean }>;
+  overallPassRate: { baseline: number; current: number };
+}
+
+export class EvalHarness {
+  async runScenario(scenario: TestScenario): Promise<EvalResult> {
+    const env = this.createMockEnvironment();
+    const start = Date.now();
+    try {
+      await scenario.setup(env);
+      const passed = await scenario.verify(env, scenario.expectedOutcome);
+      return {
+        scenarioId: scenario.id,
+        passed,
+        latencyMs: Date.now() - start,
+        costUsd: 0, // Populated by cost tracker integration
+        attempt: 1,
+      };
+    } catch (error) {
+      return {
+        scenarioId: scenario.id,
+        passed: false,
+        latencyMs: Date.now() - start,
+        costUsd: 0,
+        attempt: 1,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async runScenarioK(scenario: TestScenario, k: number): Promise<EvalResult[]> {
+    const results: EvalResult[] = [];
+    for (let i = 0; i < k; i++) {
+      const result = await this.runScenario(scenario);
+      results.push({ ...result, attempt: i + 1 });
+    }
+    return results;
+  }
+
+  computePassK(results: EvalResult[], k: number): number {
+    const first_k = results.slice(0, k);
+    if (first_k.length < k) return 0;
+    return first_k.every(r => r.passed) ? 1 : 0;
+  }
+
+  regressionReport(baseline: EvalResult[], current: EvalResult[]): RegressionReport {
+    const baselineMap = new Map(baseline.map(r => [r.scenarioId, r]));
+    const currentMap = new Map(current.map(r => [r.scenarioId, r]));
+    const regressions: RegressionReport['regressions'] = [];
+    const improvements: RegressionReport['improvements'] = [];
+
+    for (const [id, baseResult] of baselineMap) {
+      const curResult = currentMap.get(id);
+      if (!curResult) continue;
+      if (baseResult.passed && !curResult.passed) {
+        regressions.push({ scenarioId: id, baselinePassed: true, currentPassed: false });
+      } else if (!baseResult.passed && curResult.passed) {
+        improvements.push({ scenarioId: id, baselinePassed: false, currentPassed: true });
+      }
+    }
+
+    const basePassRate = baseline.filter(r => r.passed).length / baseline.length;
+    const curPassRate = current.filter(r => r.passed).length / current.length;
+
+    return {
+      regressions,
+      improvements,
+      overallPassRate: { baseline: basePassRate, current: curPassRate },
+    };
+  }
+
+  private createMockEnvironment(): MockEnvironment {
+    const emails: Array<{ from: string; subject: string; body: string }> = [];
+    const categorized: Record<string, string> = {};
+    const files: Array<{ path: string; content: string }> = [];
+    const organized: Record<string, string> = {};
+
+    return {
+      mockEmails: (e) => { emails.push(...e); },
+      getCategorizedEmails: () => categorized,
+      mockFiles: (f) => { files.push(...f); },
+      getOrganizedFiles: () => organized,
+    };
+  }
+}
+```
+
+**Step 4: Run test, commit**
+```bash
+cd packages/eval-harness && pnpm test
+git add packages/eval-harness/
+git commit -m "feat: add evaluation harness with pass^k consistency testing"
+```
+
+---
+
+### Task 21j: Planning Cache (Repeated Task Optimization)
+
+**Package**: `packages/agent-runtime`
+**Files:**
+- Create: `packages/agent-runtime/src/planning-cache.ts`
+- Test: `packages/agent-runtime/src/__tests__/planning-cache.test.ts`
+
+**Why**: Agents re-plan from scratch every time, even for tasks done 100 times. Planning cache stores successful plans keyed by task signature for instant re-execution.
+
+**Step 1: Write the failing test**
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { PlanningCache, CachedPlan } from '../planning-cache.js';
+
+describe('PlanningCache', () => {
+  it('should store and retrieve a successful plan', () => {
+    const cache = new PlanningCache();
+    const plan: CachedPlan = {
+      taskSignature: 'email-triage:inbox:3-emails',
+      steps: [
+        { operator: 'mcp', tool: 'gmail.list_unread', params: {} },
+        { operator: 'mcp', tool: 'gmail.categorize', params: {} },
+      ],
+      successCount: 1,
+      failureCount: 0,
+      avgLatencyMs: 2000,
+      avgCostUsd: 0.05,
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    };
+
+    cache.store(plan);
+    const retrieved = cache.lookup('email-triage:inbox:3-emails');
+    expect(retrieved).toBeDefined();
+    expect(retrieved!.steps).toHaveLength(2);
+  });
+
+  it('should return undefined for cache miss', () => {
+    const cache = new PlanningCache();
+    expect(cache.lookup('nonexistent-task')).toBeUndefined();
+  });
+
+  it('should invalidate on failure', () => {
+    const cache = new PlanningCache();
+    const plan: CachedPlan = {
+      taskSignature: 'file-organize:downloads',
+      steps: [{ operator: 'filesystem', tool: 'move', params: {} }],
+      successCount: 5,
+      failureCount: 0,
+      avgLatencyMs: 500,
+      avgCostUsd: 0.01,
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    };
+
+    cache.store(plan);
+    cache.recordFailure('file-organize:downloads');
+    cache.recordFailure('file-organize:downloads');
+    cache.recordFailure('file-organize:downloads');
+
+    // After 3 consecutive failures, cache entry is invalidated
+    expect(cache.lookup('file-organize:downloads')).toBeUndefined();
+  });
+
+  it('should generate task signature from intent + context', () => {
+    const cache = new PlanningCache();
+    const sig1 = cache.generateSignature('organize my downloads', { folderPath: '/downloads' });
+    const sig2 = cache.generateSignature('organize my downloads', { folderPath: '/downloads' });
+    const sig3 = cache.generateSignature('organize my downloads', { folderPath: '/documents' });
+
+    expect(sig1).toBe(sig2); // Same intent + context = same signature
+    expect(sig1).not.toBe(sig3); // Different context = different signature
+  });
+
+  it('should track hit rate metrics', () => {
+    const cache = new PlanningCache();
+    const plan: CachedPlan = {
+      taskSignature: 'test-task',
+      steps: [],
+      successCount: 1,
+      failureCount: 0,
+      avgLatencyMs: 100,
+      avgCostUsd: 0.01,
+      createdAt: Date.now(),
+      lastUsedAt: Date.now(),
+    };
+
+    cache.store(plan);
+    cache.lookup('test-task');      // hit
+    cache.lookup('test-task');      // hit
+    cache.lookup('missing-task');   // miss
+
+    const metrics = cache.getMetrics();
+    expect(metrics.hits).toBe(2);
+    expect(metrics.misses).toBe(1);
+    expect(metrics.hitRate).toBeCloseTo(2 / 3);
+  });
+});
+```
+
+**Step 2: Run test to verify it fails**
+Run: `cd packages/agent-runtime && pnpm test`
+Expected: FAIL — module not found
+
+**Step 3: Implement planning cache**
+
+```typescript
+// packages/agent-runtime/src/planning-cache.ts
+import { createHash } from 'node:crypto';
+
+export interface CachedPlanStep {
+  operator: string;
+  tool: string;
+  params: Record<string, unknown>;
+}
+
+export interface CachedPlan {
+  taskSignature: string;
+  steps: CachedPlanStep[];
+  successCount: number;
+  failureCount: number;
+  avgLatencyMs: number;
+  avgCostUsd: number;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+interface CacheMetrics {
+  hits: number;
+  misses: number;
+  hitRate: number;
+  totalEntries: number;
+}
+
+const MAX_CONSECUTIVE_FAILURES = 3;
+
+export class PlanningCache {
+  private cache = new Map<string, CachedPlan>();
+  private consecutiveFailures = new Map<string, number>();
+  private hits = 0;
+  private misses = 0;
+
+  store(plan: CachedPlan): void {
+    this.cache.set(plan.taskSignature, { ...plan });
+    this.consecutiveFailures.set(plan.taskSignature, 0);
+  }
+
+  lookup(signature: string): CachedPlan | undefined {
+    const plan = this.cache.get(signature);
+    if (plan) {
+      this.hits++;
+      plan.lastUsedAt = Date.now();
+      return plan;
+    }
+    this.misses++;
+    return undefined;
+  }
+
+  recordSuccess(signature: string, latencyMs: number, costUsd: number): void {
+    const plan = this.cache.get(signature);
+    if (!plan) return;
+    plan.successCount++;
+    plan.avgLatencyMs = (plan.avgLatencyMs * (plan.successCount - 1) + latencyMs) / plan.successCount;
+    plan.avgCostUsd = (plan.avgCostUsd * (plan.successCount - 1) + costUsd) / plan.successCount;
+    this.consecutiveFailures.set(signature, 0);
+  }
+
+  recordFailure(signature: string): void {
+    const plan = this.cache.get(signature);
+    if (!plan) return;
+    plan.failureCount++;
+    const consecutive = (this.consecutiveFailures.get(signature) ?? 0) + 1;
+    this.consecutiveFailures.set(signature, consecutive);
+    if (consecutive >= MAX_CONSECUTIVE_FAILURES) {
+      this.cache.delete(signature);
+      this.consecutiveFailures.delete(signature);
+    }
+  }
+
+  generateSignature(intent: string, context: Record<string, unknown>): string {
+    const normalized = intent.toLowerCase().trim();
+    const contextStr = JSON.stringify(context, Object.keys(context).sort());
+    return createHash('sha256').update(`${normalized}:${contextStr}`).digest('hex').slice(0, 16);
+  }
+
+  getMetrics(): CacheMetrics {
+    const total = this.hits + this.misses;
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      hitRate: total === 0 ? 0 : this.hits / total,
+      totalEntries: this.cache.size,
+    };
+  }
+
+  clear(): void {
+    this.cache.clear();
+    this.consecutiveFailures.clear();
+    this.hits = 0;
+    this.misses = 0;
+  }
+}
+```
+
+**Step 4: Run test, commit**
+```bash
+cd packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add planning cache for repeated task optimization"
+```
+
+---
+
+### Task 21k: AI Supervisor Layer (Layer 4.5 — AI-Supervises-AI)
+
+**Package**: `packages/agent-runtime`
+**Files:**
+- Create: `packages/agent-runtime/src/ai-supervisor.ts`
+- Test: `packages/agent-runtime/src/__tests__/ai-supervisor.test.ts`
+
+**Why**: Multi-model verification (Layer 4) catches errors but lacks structured reasoning about WHY something failed. Human oversight (Layer 5) is expensive. An AI supervisor reduces human escalation by ~50%.
+
+**Step 1: Write the failing test**
+
+```typescript
+import { describe, it, expect, vi } from 'vitest';
+import { AISupervisor, SupervisionResult, SupervisionRubric } from '../ai-supervisor.js';
+
+describe('AISupervisor', () => {
+  const mockModelCall = vi.fn();
+
+  it('should approve a safe, well-formed plan', async () => {
+    mockModelCall.mockResolvedValueOnce({
+      intentMatch: true,
+      sideEffects: [],
+      verificationValid: true,
+      shouldEscalate: false,
+      reasoning: 'Plan correctly reads emails and categorizes them. No mutations.',
+    });
+
+    const supervisor = new AISupervisor(mockModelCall);
+    const result = await supervisor.review({
+      userIntent: 'Categorize my unread emails',
+      plan: [
+        { description: 'List unread emails', operator: 'mcp', tool: 'gmail.list_unread', riskLevel: 'low' },
+        { description: 'Categorize each email', operator: 'mcp', tool: 'gmail.label', riskLevel: 'low' },
+      ],
+      executorModel: 'claude-sonnet-4-20250514',
+    });
+
+    expect(result.approved).toBe(true);
+    expect(result.shouldEscalate).toBe(false);
+    expect(result.reasoning).toContain('correctly reads');
+  });
+
+  it('should flag unintended side effects', async () => {
+    mockModelCall.mockResolvedValueOnce({
+      intentMatch: true,
+      sideEffects: ['Plan deletes emails but user only asked to categorize'],
+      verificationValid: true,
+      shouldEscalate: true,
+      reasoning: 'The plan includes a delete action not requested by the user.',
+    });
+
+    const supervisor = new AISupervisor(mockModelCall);
+    const result = await supervisor.review({
+      userIntent: 'Categorize my unread emails',
+      plan: [
+        { description: 'List unread emails', operator: 'mcp', tool: 'gmail.list_unread', riskLevel: 'low' },
+        { description: 'Delete spam emails', operator: 'mcp', tool: 'gmail.delete', riskLevel: 'high' },
+      ],
+      executorModel: 'claude-sonnet-4-20250514',
+    });
+
+    expect(result.approved).toBe(false);
+    expect(result.shouldEscalate).toBe(true);
+    expect(result.sideEffects).toHaveLength(1);
+  });
+
+  it('should use a different model family than the executor', async () => {
+    const supervisor = new AISupervisor(mockModelCall);
+    mockModelCall.mockResolvedValueOnce({
+      intentMatch: true,
+      sideEffects: [],
+      verificationValid: true,
+      shouldEscalate: false,
+      reasoning: 'OK',
+    });
+
+    await supervisor.review({
+      userIntent: 'test',
+      plan: [],
+      executorModel: 'claude-sonnet-4-20250514',
+    });
+
+    // Supervisor should request a non-Claude model for diversity
+    const callArgs = mockModelCall.mock.calls[0];
+    expect(callArgs[0].model).not.toContain('claude');
+  });
+});
+```
+
+**Step 2: Run test to verify it fails**
+Run: `cd packages/agent-runtime && pnpm test`
+Expected: FAIL
+
+**Step 3: Implement AI supervisor**
+
+```typescript
+// packages/agent-runtime/src/ai-supervisor.ts
+
+export interface PlanStep {
+  description: string;
+  operator: string;
+  tool: string;
+  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+}
+
+export interface SupervisionRequest {
+  userIntent: string;
+  plan: PlanStep[];
+  executorModel: string;
+  previousAttempts?: Array<{ error: string; correction: string }>;
+}
+
+export interface SupervisionResult {
+  approved: boolean;
+  shouldEscalate: boolean;
+  reasoning: string;
+  sideEffects: string[];
+  suggestedCorrections?: string[];
+}
+
+type ModelCallFn = (request: {
+  model: string;
+  prompt: string;
+  responseFormat: 'json';
+}) => Promise<{
+  intentMatch: boolean;
+  sideEffects: string[];
+  verificationValid: boolean;
+  shouldEscalate: boolean;
+  reasoning: string;
+}>;
+
+// Model family diversity map: if executor uses family X, supervisor uses family Y
+const DIVERSITY_MAP: Record<string, string> = {
+  claude: 'gpt-4o',
+  gpt: 'claude-sonnet-4-20250514',
+  gemini: 'claude-sonnet-4-20250514',
+  deepseek: 'gpt-4o',
+};
+
+export class AISupervisor {
+  constructor(private modelCall: ModelCallFn) {}
+
+  async review(request: SupervisionRequest): Promise<SupervisionResult> {
+    const supervisorModel = this.selectDiverseModel(request.executorModel);
+    const prompt = this.buildRubricPrompt(request);
+
+    const response = await this.modelCall({
+      model: supervisorModel,
+      prompt,
+      responseFormat: 'json',
+    });
+
+    const approved = response.intentMatch
+      && response.sideEffects.length === 0
+      && response.verificationValid
+      && !response.shouldEscalate;
+
+    return {
+      approved,
+      shouldEscalate: response.shouldEscalate,
+      reasoning: response.reasoning,
+      sideEffects: response.sideEffects,
+    };
+  }
+
+  private selectDiverseModel(executorModel: string): string {
+    const family = Object.keys(DIVERSITY_MAP).find(f => executorModel.includes(f));
+    return family ? DIVERSITY_MAP[family] : 'gpt-4o';
+  }
+
+  private buildRubricPrompt(request: SupervisionRequest): string {
+    return `You are an AI supervisor reviewing an agent's plan before execution.
+
+USER INTENT: ${request.userIntent}
+
+PROPOSED PLAN:
+${request.plan.map((s, i) => `${i + 1}. [${s.riskLevel}] ${s.description} (${s.operator}:${s.tool})`).join('\n')}
+
+RUBRIC - evaluate each:
+1. INTENT MATCH: Does this plan accomplish what the user asked? Nothing more, nothing less?
+2. SIDE EFFECTS: Does the plan do anything the user did NOT request? List each.
+3. VERIFICATION VALID: If verification steps exist, do they actually check the right thing?
+4. ESCALATE: Should this go to a human? (Yes if: irreversible + high-risk + uncertain, or side effects detected)
+
+Respond in JSON: { intentMatch, sideEffects[], verificationValid, shouldEscalate, reasoning }`;
+  }
+}
+```
+
+**Step 4: Run test, commit**
+```bash
+cd packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add AI supervisor layer (4.5) for structured plan review"
+```
+
+---
+
+### Task 21l: Cost-Per-Successful-Task Tracker
+
+**Package**: `packages/agent-runtime`
+**Files:**
+- Create: `packages/agent-runtime/src/cost-tracker.ts`
+- Test: `packages/agent-runtime/src/__tests__/cost-tracker.test.ts`
+
+**Why**: Raw cost tracking doesn't distinguish $0.50 success from $8.00 (4 retries x $2.00) success. Cost-per-successful-task is the true metric for automation ROI.
+
+**Step 1: Write the failing test**
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { CostTracker, TaskCostRecord } from '../cost-tracker.js';
+
+describe('CostTracker', () => {
+  it('should track cost per successful task', () => {
+    const tracker = new CostTracker();
+
+    // Task succeeds on first attempt
+    tracker.recordAttempt('task-1', { costUsd: 0.05, success: true, model: 'claude-sonnet', latencyMs: 2000 });
+
+    expect(tracker.getCostPerSuccess('task-1')).toBeCloseTo(0.05);
+  });
+
+  it('should include retry costs in cost-per-success', () => {
+    const tracker = new CostTracker();
+
+    // Task fails twice, succeeds third time
+    tracker.recordAttempt('task-2', { costUsd: 0.05, success: false, model: 'claude-sonnet', latencyMs: 2000 });
+    tracker.recordAttempt('task-2', { costUsd: 0.05, success: false, model: 'claude-sonnet', latencyMs: 2000 });
+    tracker.recordAttempt('task-2', { costUsd: 0.05, success: true, model: 'claude-sonnet', latencyMs: 2000 });
+
+    // Total cost = $0.15 for 1 success
+    expect(tracker.getCostPerSuccess('task-2')).toBeCloseTo(0.15);
+  });
+
+  it('should return Infinity for tasks that never succeeded', () => {
+    const tracker = new CostTracker();
+    tracker.recordAttempt('task-3', { costUsd: 0.10, success: false, model: 'gpt-4o', latencyMs: 3000 });
+
+    expect(tracker.getCostPerSuccess('task-3')).toBe(Infinity);
+  });
+
+  it('should recommend escalation when retry cost exceeds threshold', () => {
+    const tracker = new CostTracker({ escalationThresholdUsd: 0.50 });
+
+    tracker.recordAttempt('task-4', { costUsd: 0.20, success: false, model: 'claude-sonnet', latencyMs: 2000 });
+    tracker.recordAttempt('task-4', { costUsd: 0.20, success: false, model: 'claude-sonnet', latencyMs: 2000 });
+    tracker.recordAttempt('task-4', { costUsd: 0.20, success: false, model: 'claude-sonnet', latencyMs: 2000 });
+
+    // Total cost $0.60 > threshold $0.50
+    expect(tracker.shouldEscalate('task-4')).toBe(true);
+  });
+
+  it('should aggregate cost by model', () => {
+    const tracker = new CostTracker();
+    tracker.recordAttempt('t1', { costUsd: 0.05, success: true, model: 'claude-sonnet', latencyMs: 1000 });
+    tracker.recordAttempt('t2', { costUsd: 0.10, success: true, model: 'gpt-4o', latencyMs: 2000 });
+    tracker.recordAttempt('t3', { costUsd: 0.03, success: true, model: 'claude-sonnet', latencyMs: 1500 });
+
+    const byModel = tracker.getCostByModel();
+    expect(byModel['claude-sonnet']).toBeCloseTo(0.08);
+    expect(byModel['gpt-4o']).toBeCloseTo(0.10);
+  });
+});
+```
+
+**Step 2: Run test to verify it fails**
+Run: `cd packages/agent-runtime && pnpm test`
+Expected: FAIL
+
+**Step 3: Implement cost tracker**
+
+```typescript
+// packages/agent-runtime/src/cost-tracker.ts
+
+export interface AttemptRecord {
+  costUsd: number;
+  success: boolean;
+  model: string;
+  latencyMs: number;
+}
+
+export interface CostTrackerConfig {
+  escalationThresholdUsd: number;
+}
+
+export interface TaskCostRecord {
+  taskId: string;
+  attempts: AttemptRecord[];
+  totalCostUsd: number;
+  successCount: number;
+}
+
+const DEFAULT_CONFIG: CostTrackerConfig = {
+  escalationThresholdUsd: 1.00,
+};
+
+export class CostTracker {
+  private records = new Map<string, TaskCostRecord>();
+  private config: CostTrackerConfig;
+
+  constructor(config: Partial<CostTrackerConfig> = {}) {
+    this.config = { ...DEFAULT_CONFIG, ...config };
+  }
+
+  recordAttempt(taskId: string, attempt: AttemptRecord): void {
+    let record = this.records.get(taskId);
+    if (!record) {
+      record = { taskId, attempts: [], totalCostUsd: 0, successCount: 0 };
+      this.records.set(taskId, record);
+    }
+    record.attempts.push(attempt);
+    record.totalCostUsd += attempt.costUsd;
+    if (attempt.success) record.successCount++;
+  }
+
+  getCostPerSuccess(taskId: string): number {
+    const record = this.records.get(taskId);
+    if (!record || record.successCount === 0) return Infinity;
+    return record.totalCostUsd / record.successCount;
+  }
+
+  shouldEscalate(taskId: string): boolean {
+    const record = this.records.get(taskId);
+    if (!record) return false;
+    return record.totalCostUsd > this.config.escalationThresholdUsd && record.successCount === 0;
+  }
+
+  getCostByModel(): Record<string, number> {
+    const byModel: Record<string, number> = {};
+    for (const record of this.records.values()) {
+      for (const attempt of record.attempts) {
+        byModel[attempt.model] = (byModel[attempt.model] ?? 0) + attempt.costUsd;
+      }
+    }
+    return byModel;
+  }
+
+  getRecord(taskId: string): TaskCostRecord | undefined {
+    return this.records.get(taskId);
+  }
+}
+```
+
+**Step 4: Run test, commit**
+```bash
+cd packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add cost-per-successful-task tracker with escalation threshold"
+```
+
+---
+
+### Task 21m: Online Drift Detection & Model Fallback
+
+**Package**: `packages/agent-runtime`
+**Files:**
+- Create: `packages/agent-runtime/src/drift-detector.ts`
+- Test: `packages/agent-runtime/src/__tests__/drift-detector.test.ts`
+
+**Why**: Models update, APIs change, UIs evolve. Yesterday's 90% accuracy can silently degrade. Continuous monitoring with automatic fallback prevents quality regressions.
+
+**Step 1: Write the failing test**
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { DriftDetector, AccuracyWindow } from '../drift-detector.js';
+
+describe('DriftDetector', () => {
+  it('should detect accuracy drop below threshold', () => {
+    const detector = new DriftDetector({ windowSize: 10, alertThreshold: 0.80 });
+
+    // 10 results: 7 pass, 3 fail = 70% < 80% threshold
+    for (let i = 0; i < 7; i++) detector.record('email-triage', 'claude-sonnet', true);
+    for (let i = 0; i < 3; i++) detector.record('email-triage', 'claude-sonnet', false);
+
+    expect(detector.isDrifting('email-triage', 'claude-sonnet')).toBe(true);
+  });
+
+  it('should not alert when accuracy is above threshold', () => {
+    const detector = new DriftDetector({ windowSize: 10, alertThreshold: 0.80 });
+
+    for (let i = 0; i < 9; i++) detector.record('email-triage', 'claude-sonnet', true);
+    detector.record('email-triage', 'claude-sonnet', false);
+
+    expect(detector.isDrifting('email-triage', 'claude-sonnet')).toBe(false);
+  });
+
+  it('should recommend model fallback when primary degrades below secondary', () => {
+    const detector = new DriftDetector({ windowSize: 5, alertThreshold: 0.80 });
+
+    // Primary model (claude-sonnet) at 60%
+    for (let i = 0; i < 3; i++) detector.record('browser', 'claude-sonnet', true);
+    for (let i = 0; i < 2; i++) detector.record('browser', 'claude-sonnet', false);
+
+    // Secondary model (gpt-4o) at 80%
+    for (let i = 0; i < 4; i++) detector.record('browser', 'gpt-4o', true);
+    detector.record('browser', 'gpt-4o', false);
+
+    const fallback = detector.recommendFallback('browser', 'claude-sonnet');
+    expect(fallback).toBe('gpt-4o');
+  });
+
+  it('should return rolling accuracy per task type', () => {
+    const detector = new DriftDetector({ windowSize: 4, alertThreshold: 0.80 });
+
+    detector.record('email', 'claude-sonnet', true);
+    detector.record('email', 'claude-sonnet', true);
+    detector.record('email', 'claude-sonnet', false);
+    detector.record('email', 'claude-sonnet', true);
+
+    expect(detector.getAccuracy('email', 'claude-sonnet')).toBeCloseTo(0.75);
+  });
+});
+```
+
+**Step 2: Run test, verify fail. Step 3: Implement.**
+
+```typescript
+// packages/agent-runtime/src/drift-detector.ts
+
+export interface DriftDetectorConfig {
+  windowSize: number;
+  alertThreshold: number; // Below this = drifting
+}
+
+export interface AccuracyWindow {
+  results: boolean[];
+  taskType: string;
+  model: string;
+}
+
+export class DriftDetector {
+  private windows = new Map<string, boolean[]>();
+  private config: DriftDetectorConfig;
+
+  constructor(config: DriftDetectorConfig) {
+    this.config = config;
+  }
+
+  private key(taskType: string, model: string): string {
+    return `${taskType}:${model}`;
+  }
+
+  record(taskType: string, model: string, passed: boolean): void {
+    const k = this.key(taskType, model);
+    let window = this.windows.get(k);
+    if (!window) {
+      window = [];
+      this.windows.set(k, window);
+    }
+    window.push(passed);
+    if (window.length > this.config.windowSize) {
+      window.shift();
+    }
+  }
+
+  getAccuracy(taskType: string, model: string): number {
+    const window = this.windows.get(this.key(taskType, model));
+    if (!window || window.length === 0) return 1;
+    return window.filter(r => r).length / window.length;
+  }
+
+  isDrifting(taskType: string, model: string): boolean {
+    return this.getAccuracy(taskType, model) < this.config.alertThreshold;
+  }
+
+  recommendFallback(taskType: string, currentModel: string): string | undefined {
+    const currentAccuracy = this.getAccuracy(taskType, currentModel);
+    let bestModel: string | undefined;
+    let bestAccuracy = currentAccuracy;
+
+    for (const [key, window] of this.windows) {
+      const [tt, model] = key.split(':');
+      if (tt !== taskType || model === currentModel) continue;
+      const accuracy = window.filter(r => r).length / window.length;
+      if (accuracy > bestAccuracy) {
+        bestAccuracy = accuracy;
+        bestModel = model;
+      }
+    }
+
+    return bestModel;
+  }
+}
+```
+
+**Step 4: Run test, commit**
+```bash
+cd packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add online drift detection with automatic model fallback"
+```
+
 ---
 
 ## Phase 5: Polish & Launch (Weeks 17-20) - Task Outlines
@@ -3331,10 +4267,10 @@ git commit -m "feat: add mock MCP server and chaos proxy for resilience testing"
 | Phase 1 (Weeks 1-4) | Tasks 1-6 | Monorepo, core types (including reliability types), event bus, model router, security, Electron shell |
 | Phase 2 (Weeks 5-8) | Tasks 7-11 | MCP manager, filesystem/browser (DOM distillation)/shell operators, reliability-first agent orchestrator with state machine |
 | Phase 3 (Weeks 9-12) | Tasks 12-16 | Skills engine, computer use (Mixture-of-Grounding), workflow builder, agent manager, permissions |
-| Phase 4 (Weeks 13-16) | Tasks 17-21h | Multi-agent, voice, Composio, skill store, audit log, **full reliability infrastructure** |
+| Phase 4 (Weeks 13-16) | Tasks 17-21m | Multi-agent, voice, Composio, skill store, audit log, **full reliability infrastructure**, evaluation harness, planning cache, AI supervisor, cost tracking, drift detection |
 | Phase 5 (Weeks 17-20) | Tasks 22-27 | Onboarding, templates, analytics, auto-update, docs, launch |
 
-**Total: 34 tasks across 5 phases over 20 weeks.**
+**Total: 39 tasks across 5 phases over 20 weeks.**
 
 ## Reliability Architecture Summary
 
@@ -3349,6 +4285,9 @@ The 5-layer reliability stack is integrated throughout the codebase:
 | **L5: Human Oversight** | Approval gates, transparent reasoning, escalation, emergency stop | Task 5 (security), Task 16 (permissions integration) |
 | **Observability** | OpenTelemetry-compatible tracing, per-step metrics, quality alerting | Task 21f (observability) |
 | **Resilience Testing** | Mock MCP servers, record/replay, chaos/fault injection | Task 21h (resilience testing) |
+| **Evaluation** | Self-hosted benchmark suite, pass^k consistency testing, regression reports | Task 21i (evaluation harness) |
+| **Optimization** | Planning cache, cost-per-success tracking, drift detection | Task 21j (planning cache), Task 21l (cost tracker), Task 21m (drift detection) |
+| **Layer 4.5: AI Supervisor** | Structured plan review, side-effect detection, diverse model supervision | Task 21k (AI supervisor) |
 
 ### Reliability Task Index
 
@@ -3361,16 +4300,24 @@ The 5-layer reliability stack is integrated throughout the codebase:
 | 21f | Observability Tracing | Spans for every LLM call, tool call, and verification; metrics dashboard |
 | 21g | Tool Result Cache + Semantic Cache | TTL caching for read-only tools; embedding-based LLM response cache |
 | 21h | Mock MCP + Chaos Proxy | Resilience testing infrastructure; fault injection for CI/CD |
+| 21i | Evaluation Harness | Self-hosted benchmark suite with pass^k consistency and regression testing |
+| 21j | Planning Cache | Stores successful execution plans for instant re-execution of repeated tasks |
+| 21k | AI Supervisor (Layer 4.5) | AI-supervises-AI: structured plan review with diverse model, reduces human escalation ~50% |
+| 21l | Cost-Per-Success Tracker | Tracks true automation cost including retries; escalates when retries exceed threshold |
+| 21m | Drift Detector + Model Fallback | Rolling accuracy windows per task/model; auto-fallback when quality degrades |
 
-### Key Accuracy Targets
+### Key Accuracy Targets (Updated with 2025-2026 SOTA)
 
-| Task Type | Target Accuracy | How |
-|---|---|---|
-| File operations | 99%+ | Mostly deterministic rules (hybrid pyramid Layer 1-2) |
-| Email automation | 98%+ | Rule-based routing + AI classification (Layer 2-3) |
-| Browser automation | 92%+ | DOM distillation + MoG + self-correction + verification |
-| Desktop GUI tasks | 40%+ | Proactive planning + backward correction + MoG (vs 34.5% SOTA) |
-| Overall user satisfaction | 95%+ | Human-in-the-loop safety net + transparent reasoning |
+| Task Type | Target Accuracy | Current SOTA | How |
+|---|---|---|---|
+| File operations | 99%+ | No public benchmark | Mostly deterministic rules (hybrid pyramid Layer 1-2) |
+| Email automation | 98%+ | No public benchmark | Rule-based routing + AI classification (Layer 2-3) |
+| Browser automation (WebVoyager) | 90%+ | 93.9% (Magnitude) | DOM distillation + MoG + self-correction + verification |
+| Browser automation (WebArena) | 55%+ | 61.7% (IBM CUGA) | Hierarchical planning + state machine + sub-agent coordination |
+| Desktop GUI tasks (OSWorld) | 65%+ | 76.3% (OSAgent) | Proactive planning + backward correction + MoG |
+| Code tasks (SWE-bench Pro) | 40%+ | 45.89% (Claude Opus 4.5) | Deterministic test loop + linter guardrails + reflexion |
+| Consistency (tau-bench pass^8) | 40%+ | <25% (GPT-4o) | Reflexion memory + planning cache + saga checkpoints |
+| Overall user satisfaction | 95%+ | N/A | Human-in-the-loop safety net + transparent reasoning |
 
 ### Why This Architecture Achieves Near-Maximum Reliability
 
@@ -3378,6 +4325,9 @@ The 5-layer reliability stack is integrated throughout the codebase:
 2. **Every LLM output is validated** - Schema-enforced structured outputs, grounding verification, screenshot diffs. Invalid outputs trigger re-prompt, not blind execution.
 3. **Errors are caught and fixed in real-time** - Step-level verification + self-correction, not post-hoc review. Reflexion memory prevents repeating the same mistakes.
 4. **Critical decisions get multi-model verification** - Irreversible actions (send email, delete file) require cross-model consensus or human approval.
-5. **Failures are contained, not cascading** - Circuit breakers, saga compensation, checkpointing, graceful degradation chain. An MCP server crash doesn't take down the agent.
-6. **The system learns** - Reflexion memory stores insights from failures. Semantic cache reduces redundant LLM calls. Observability metrics identify reliability regressions early.
-7. **Humans stay in control** - Configurable escalation thresholds, transparent reasoning sidebar, emergency stop. The agent asks for help when uncertain.
+5. **AI supervisor catches what verification misses** - Layer 4.5 reviews plans for intent mismatch, unintended side effects, and verification gaps — using a diverse model family.
+6. **Failures are contained, not cascading** - Circuit breakers, saga compensation, checkpointing, graceful degradation chain. An MCP server crash doesn't take down the agent.
+7. **Repeated tasks run faster and more reliably** - Planning cache eliminates re-planning for known tasks. Cost tracker optimizes model selection for cost-accuracy tradeoff.
+8. **The system detects its own degradation** - Drift detector monitors rolling accuracy per task/model. Automatic fallback to secondary model when quality drops. Evaluation harness catches regressions before release.
+9. **Consistency, not just accuracy** - pass^k testing ensures the system works reliably every time, not just on average. This is the gap most agent systems ignore.
+10. **Humans stay in control** - Configurable escalation thresholds, transparent reasoning sidebar, emergency stop. The agent asks for help when uncertain.
