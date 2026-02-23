@@ -4,7 +4,7 @@
 
 **Goal:** Build HeyWorkly, a local-first AI agent desktop platform for automating digital workers' computer tasks.
 
-**Architecture:** 7-layer modular Agent OS: Foundation (SQLite, event bus) -> Model Router (OpenRouter) -> Operators (browser, filesystem, computer use, shell, MCP) -> Skills Engine -> Agent Orchestrator -> Voice Engine -> Presentation (Electron + React). Each layer is an independent pnpm workspace package.
+**Architecture:** 7-layer modular Agent OS with 5-layer reliability stack: Foundation (SQLite, event bus) -> Model Router (OpenRouter) -> Operators (browser, filesystem, computer use, shell, MCP) -> Skills Engine -> Agent Orchestrator -> Voice Engine -> Presentation (Electron + React). Reliability layers: Grounding & Validation -> Structured Execution (state machine, saga, circuit breaker) -> Self-Correction (Reflexion, backward correction) -> Multi-Model Verification -> Human Oversight. Each layer is an independent pnpm workspace package.
 
 **Tech Stack:** Electron 33+, React 19, TypeScript 5.5, Tailwind CSS, shadcn/ui, Zustand, SQLite (better-sqlite3), OpenRouter API, @modelcontextprotocol/sdk, Playwright, nut.js, Picovoice Porcupine, pnpm workspaces.
 
@@ -487,6 +487,135 @@ export interface CredentialEntry {
 }
 ```
 
+**Step 7b: Write reliability types (packages/core/src/types/reliability.ts)**
+
+```typescript
+// Reliability Architecture Types - implements the 5-layer reliability stack
+
+// Layer 1: Grounding & Validation
+export type GroundingStrategy = 'visual' | 'textual' | 'structural' | 'auto';
+
+export interface GroundingResult {
+  strategy: GroundingStrategy;
+  coordinates?: { x: number; y: number };
+  selector?: string;
+  confidence: number;
+  fallbackUsed: boolean;
+}
+
+export interface OutputValidation {
+  schemaValid: boolean;
+  errors: string[];
+  sanitized: boolean;
+}
+
+// Layer 2: Structured Execution
+export type AgentStateMachineState =
+  | 'idle'
+  | 'planning'
+  | 'grounding'
+  | 'executing'
+  | 'verifying'
+  | 'self_correcting'
+  | 'awaiting_approval'
+  | 'compensating'
+  | 'completed'
+  | 'failed';
+
+export interface StateCheckpoint {
+  id: string;
+  state: AgentStateMachineState;
+  stepIndex: number;
+  context: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface SagaStep {
+  stepId: string;
+  action: string;
+  compensationAction?: string;
+  completed: boolean;
+  result?: unknown;
+}
+
+export type CircuitBreakerState = 'closed' | 'open' | 'half_open';
+
+export interface CircuitBreakerConfig {
+  failureThreshold: number;
+  resetTimeoutMs: number;
+  halfOpenMaxAttempts: number;
+}
+
+// Layer 3: Self-Correction
+export interface ReflexionInsight {
+  id: string;
+  taskType: string;
+  failureDescription: string;
+  insight: string;
+  createdAt: number;
+  useCount: number;
+}
+
+export interface VerificationResult {
+  passed: boolean;
+  confidence: number;
+  method: 'screenshot-diff' | 'api-response' | 'file-check' | 'multi-model' | 'schema';
+  details: string;
+  preScreenshot?: string;
+  postScreenshot?: string;
+}
+
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+
+// Layer 4: Multi-Model Verification
+export interface ConsensusResult {
+  action: 'proceed' | 'retry' | 'escalate_to_human';
+  confidence: number;
+  modelVotes: Array<{
+    model: string;
+    vote: 'approve' | 'reject' | 'uncertain';
+    reasoning: string;
+  }>;
+}
+
+// Layer 5: Human Oversight
+export interface EscalationRequest {
+  id: string;
+  reason: string;
+  stepId: string;
+  context: Record<string, unknown>;
+  suggestedAction?: string;
+  riskLevel: RiskLevel;
+  timestamp: number;
+}
+
+// Error Recovery
+export type ErrorClass = 'transient' | 'permanent' | 'degraded' | 'unknown';
+
+export interface RetryPolicy {
+  maxRetries: Record<ErrorClass, number>;
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+  jitterEnabled: boolean;
+}
+
+export interface GracefulDegradationChain {
+  primary: string;      // Primary model/approach
+  fallback: string;     // Fallback model/approach
+  deterministic: string; // Rule-based handler
+  human: boolean;       // Escalate to human as last resort
+}
+
+// Hybrid Automation Pyramid
+export type AutomationLayer = 'hard_coded' | 'rule_based' | 'ai_workflow' | 'autonomous_agent';
+
+export interface AutomationRouting {
+  taskPattern: string;
+  layer: AutomationLayer;
+  confidence: number;
+}
+```
+
 **Step 8: Write skill types (packages/core/src/types/skill.ts)**
 
 ```typescript
@@ -528,6 +657,7 @@ export * from './types/operator.js';
 export * from './types/event.js';
 export * from './types/security.js';
 export * from './types/skill.js';
+export * from './types/reliability.js';
 ```
 
 **Step 10: Write a basic type test**
@@ -2073,20 +2203,25 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 
 ---
 
-### Task 9: Browser Operator
+### Task 9: Browser Operator (DOM Distillation + Hybrid Grounding)
 
 **Files:**
 - Create: `packages/operator-browser/src/browser-operator.ts`
 - Create: `packages/operator-browser/src/browser-pool.ts` - Manage browser instances
+- Create: `packages/operator-browser/src/dom-distiller.ts` - Strip DOM to labeled interactive elements (Browser Use pattern)
+- Create: `packages/operator-browser/src/a11y-extractor.ts` - Accessibility tree extraction
 - Test: `packages/operator-browser/src/__tests__/browser-operator.test.ts`
+- Test: `packages/operator-browser/src/__tests__/dom-distiller.test.ts`
 
 **Key implementation:**
+- **DOM Distillation** (Browser Use pattern, 89.1% WebVoyager): Strip raw HTML (10,000+ nodes) to ~50 labeled interactive elements with numeric IDs. LLM references elements by ID, not selectors.
 - Playwright for DOM-based automation (fast, reliable)
 - Puppeteer/CDP fallback for vision-based automation
 - Isolated browser profiles (not user's logged-in browser)
-- Screenshot capture for verification
+- Screenshot capture for pre/post verification (screenshot diff)
 - Accessibility tree extraction for better element targeting
-- Site allowlist/blocklist enforcement
+- Site allowlist/blocklist enforcement from security policy
+- Multi-tab support with isolated state per tab
 
 ---
 
@@ -2106,22 +2241,143 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 
 ---
 
-### Task 11: Agent Runtime (Orchestrator)
+### Task 11: Agent Runtime (Orchestrator) with Reliability Stack
 
 **Files:**
-- Create: `packages/agent-runtime/src/planner.ts` - LLM-based task planning
-- Create: `packages/agent-runtime/src/executor.ts` - Step execution engine
-- Create: `packages/agent-runtime/src/verifier.ts` - Result verification
-- Create: `packages/agent-runtime/src/orchestrator.ts` - Main orchestrator loop
+- Create: `packages/agent-runtime/src/planner.ts` - Proactive Hierarchical Planning (Agent S2 pattern)
+- Create: `packages/agent-runtime/src/executor.ts` - State-machine-governed step execution engine
+- Create: `packages/agent-runtime/src/verifier.ts` - Multi-strategy result verification (screenshot diff, schema, multi-model)
+- Create: `packages/agent-runtime/src/self-corrector.ts` - Reflexion-style self-correction with memory
+- Create: `packages/agent-runtime/src/grounding-router.ts` - Mixture-of-Grounding routing (visual/textual/structural)
+- Create: `packages/agent-runtime/src/state-machine.ts` - Deterministic agent state machine
+- Create: `packages/agent-runtime/src/circuit-breaker.ts` - Circuit breaker for external dependencies
+- Create: `packages/agent-runtime/src/saga-manager.ts` - Saga pattern for multi-step compensation
+- Create: `packages/agent-runtime/src/checkpoint-store.ts` - State checkpointing for crash recovery
+- Create: `packages/agent-runtime/src/reflexion-memory.ts` - Long-term failure insight storage
+- Create: `packages/agent-runtime/src/automation-router.ts` - Hybrid automation pyramid routing
+- Create: `packages/agent-runtime/src/orchestrator.ts` - Main orchestrator loop combining all above
 - Test: `packages/agent-runtime/src/__tests__/orchestrator.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/state-machine.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/circuit-breaker.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/saga-manager.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/self-corrector.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/automation-router.test.ts`
 
-**Key implementation:**
-- Plan: Send user task to LLM, get back structured AgentPlan
-- Execute: For each step, resolve operator, check permissions, execute, collect result
-- Verify: After each step, optionally verify result (screenshot diff, API response check)
-- Recover: On failure, try fallback step or escalate to human
-- Human-in-the-loop: Queue actions for approval when in Tier 1 mode
-- Streaming: Emit events for every state change (for UI updates)
+**Key implementation - The Reliability-First Orchestrator Loop:**
+
+```typescript
+// Simplified orchestrator pseudocode showing all 5 reliability layers
+
+async function executeTask(task: UserTask, config: AgentConfig): Promise<AgentRun> {
+  const stateMachine = new AgentStateMachine();
+  const sagaManager = new SagaManager();
+  const reflexionMemory = await ReflexionMemory.load(task.type);
+  const checkpointStore = new CheckpointStore();
+
+  // Layer 2: Determine automation layer (hybrid pyramid)
+  const automationLayer = automationRouter.route(task);
+  if (automationLayer === 'hard_coded' || automationLayer === 'rule_based') {
+    return executeDeterministic(task, automationLayer);
+  }
+
+  // Layer 3: Include reflexion insights from past failures
+  stateMachine.transition('planning');
+  const plan = await planner.plan(task, {
+    reflexionInsights: reflexionMemory.getInsights(task.type),
+    model: config.modelOverrides?.planning ?? 'claude-sonnet',
+  });
+
+  for (const step of plan.steps) {
+    checkpointStore.save(stateMachine.state, step.id, plan);
+
+    // Layer 1: Ground the action
+    stateMachine.transition('grounding');
+    const grounding = await groundingRouter.ground(step, currentObservation);
+
+    // Layer 2: Check permissions, rate limits, budget
+    if (permissionManager.requiresApproval(step.operator, step.params.action)) {
+      stateMachine.transition('awaiting_approval');
+      const approval = await humanGate.requestApproval(step);
+      if (!approval.granted) continue;
+    }
+
+    // Layer 2: Execute within circuit breaker
+    stateMachine.transition('executing');
+    const result = await circuitBreaker.call(step.operator, async () => {
+      return await executor.execute(step, grounding);
+    });
+
+    sagaManager.record(step, result);
+
+    // Layer 3: Verify (geometric budgeting - more verification for high-risk)
+    stateMachine.transition('verifying');
+    const verification = await verifier.verify(step, result, {
+      strategy: step.riskLevel === 'critical' ? 'multi-model' : step.verifyWith,
+      preScreenshot: grounding.screenshot,
+    });
+
+    if (!verification.passed) {
+      // Layer 3: Self-correct
+      stateMachine.transition('self_correcting');
+      const correction = await selfCorrector.correct(step, result, verification);
+
+      if (correction.canRetry && step.retryCount < step.maxRetries) {
+        step.retryCount++;
+        continue; // Retry with correction
+      }
+
+      // Layer 4: Multi-model verification for critical failures
+      if (step.riskLevel === 'critical') {
+        const consensus = await multiModelVerifier.verify(step, result);
+        if (consensus.action === 'proceed') continue;
+      }
+
+      // Layer 5: Escalate to human
+      await humanGate.escalate(step, verification, correction);
+
+      // Layer 2: If unrecoverable, compensate via saga
+      if (correction.unrecoverable) {
+        stateMachine.transition('compensating');
+        await sagaManager.compensate();
+        break;
+      }
+    }
+
+    // Layer 3: Proactive plan refinement after each success
+    plan = await planner.refine(plan, step, result);
+  }
+
+  // Layer 3: Store reflexion insights
+  await reflexionMemory.save(task.type, run.insights);
+
+  stateMachine.transition('completed');
+  return run;
+}
+```
+
+**State Machine (guided determinism):**
+- idle -> planning -> grounding -> executing -> verifying
+- verifying -> completed (success) | self_correcting (failure)
+- self_correcting -> grounding (retry) | awaiting_approval (escalate) | compensating (unrecoverable)
+- compensating -> failed
+- Every transition is deterministic, LLMs operate WITHIN states
+
+**Circuit Breaker:**
+- CLOSED: Normal operation
+- OPEN: After N failures, fail fast (don't waste tokens/time)
+- HALF_OPEN: After cooldown, test with single probe
+- Configurable per operator and per MCP server
+
+**Saga Manager:**
+- Records compensation actions for each step
+- On failure, unwinds in reverse order
+- Compensation examples: delete created file, send email retraction, revert API change
+
+**Reflexion Memory:**
+- Stores linguistic insights from failed attempts in SQLite
+- Loaded into planning context for future similar tasks
+- Insights include: what went wrong, what should be done differently
+- Pruned over time (insights that don't help are removed)
 
 ---
 
@@ -2132,12 +2388,29 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 - Skill loader (bundled + user + marketplace)
 - Skill executor (inject instructions into agent context)
 
-### Task 13: Computer Use Operator
+### Task 13: Computer Use Operator (Mixture-of-Grounding)
+
+**Files:**
+- Create: `packages/operator-computer/src/computer-operator.ts` - Main operator with MoG routing
+- Create: `packages/operator-computer/src/grounding/visual-expert.ts` - Vision model grounding
+- Create: `packages/operator-computer/src/grounding/textual-expert.ts` - OCR-based grounding
+- Create: `packages/operator-computer/src/grounding/structural-expert.ts` - DOM/a11y grounding
+- Create: `packages/operator-computer/src/grounding/router.ts` - Expert selection router
+- Create: `packages/operator-computer/src/screenshot-differ.ts` - Visual verification via diff
+- Create: `packages/operator-computer/src/action-executor.ts` - nut.js OS event injection
+- Test: `packages/operator-computer/src/__tests__/grounding-router.test.ts`
+- Test: `packages/operator-computer/src/__tests__/screenshot-differ.test.ts`
+
+**Key implementation:**
+- Mixture-of-Grounding (Agent S2 pattern): Route each action to visual/textual/structural expert
+- Visual Expert: Screenshot -> vision model (OpenRouter) -> pixel coordinates
+- Textual Expert: Screenshot -> OCR (Tesseract/system) -> text location -> coordinates
+- Structural Expert: DOM/a11y tree -> CSS selector -> element bounds (for browser contexts)
 - Screenshot capture via Electron desktopCapturer
-- Send to vision model via OpenRouter
-- Parse action response (click x,y / type text / scroll)
-- Execute via nut.js OS-level events
-- Verify loop (screenshot -> check -> act)
+- Action execution via nut.js OS-level events (click, type, scroll, keypress)
+- Screenshot diff verification: compare pre/post screenshots, detect if action had expected effect
+- Adaptive grounding: if visual expert fails, fallback to textual, then structural
+- Confidence scoring: each expert reports confidence, router picks highest-confidence result
 
 ### Task 14: Workflow Builder UI
 - Visual drag-and-drop editor (React Flow or custom)
@@ -2186,6 +2459,586 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 - Daily summary with cost and time saved
 - Export (CSV, JSON)
 
+### Task 21b: Reliability Infrastructure - Circuit Breaker & Retry Engine
+
+**Files:**
+- Create: `packages/agent-runtime/src/circuit-breaker.ts`
+- Create: `packages/agent-runtime/src/retry-engine.ts`
+- Test: `packages/agent-runtime/src/__tests__/circuit-breaker.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/retry-engine.test.ts`
+
+**Step 1: Write circuit breaker test**
+
+```typescript
+// packages/agent-runtime/src/__tests__/circuit-breaker.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { CircuitBreaker } from '../circuit-breaker.js';
+
+describe('CircuitBreaker', () => {
+  it('should be closed initially and pass calls through', async () => {
+    const cb = new CircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 1000, halfOpenMaxAttempts: 1 });
+    const fn = vi.fn().mockResolvedValue('ok');
+    expect(await cb.call(fn)).toBe('ok');
+    expect(cb.state).toBe('closed');
+  });
+
+  it('should open after reaching failure threshold', async () => {
+    const cb = new CircuitBreaker({ failureThreshold: 2, resetTimeoutMs: 1000, halfOpenMaxAttempts: 1 });
+    const fn = vi.fn().mockRejectedValue(new Error('fail'));
+    await expect(cb.call(fn)).rejects.toThrow('fail');
+    await expect(cb.call(fn)).rejects.toThrow('fail');
+    expect(cb.state).toBe('open');
+    await expect(cb.call(fn)).rejects.toThrow('Circuit breaker is open');
+  });
+
+  it('should transition to half-open after reset timeout', async () => {
+    const cb = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 50, halfOpenMaxAttempts: 1 });
+    const fn = vi.fn().mockRejectedValue(new Error('fail'));
+    await expect(cb.call(fn)).rejects.toThrow('fail');
+    expect(cb.state).toBe('open');
+    await new Promise(r => setTimeout(r, 60));
+    fn.mockResolvedValue('recovered');
+    expect(await cb.call(fn)).toBe('recovered');
+    expect(cb.state).toBe('closed');
+  });
+
+  it('should re-open if half-open probe fails', async () => {
+    const cb = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 50, halfOpenMaxAttempts: 1 });
+    const fn = vi.fn().mockRejectedValue(new Error('fail'));
+    await expect(cb.call(fn)).rejects.toThrow('fail');
+    await new Promise(r => setTimeout(r, 60));
+    await expect(cb.call(fn)).rejects.toThrow('fail');
+    expect(cb.state).toBe('open');
+  });
+});
+```
+
+**Step 2: Implement CircuitBreaker**
+
+```typescript
+// packages/agent-runtime/src/circuit-breaker.ts
+import type { CircuitBreakerState, CircuitBreakerConfig } from '@heyworkly/core';
+
+export class CircuitBreaker {
+  state: CircuitBreakerState = 'closed';
+  private failureCount = 0;
+  private lastFailureTime = 0;
+  private config: CircuitBreakerConfig;
+
+  constructor(config: CircuitBreakerConfig) {
+    this.config = config;
+  }
+
+  async call<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.state === 'open') {
+      if (Date.now() - this.lastFailureTime > this.config.resetTimeoutMs) {
+        this.state = 'half_open';
+      } else {
+        throw new Error('Circuit breaker is open');
+      }
+    }
+
+    try {
+      const result = await fn();
+      if (this.state === 'half_open') {
+        this.state = 'closed';
+        this.failureCount = 0;
+      }
+      return result;
+    } catch (error) {
+      this.failureCount++;
+      this.lastFailureTime = Date.now();
+      if (this.failureCount >= this.config.failureThreshold) {
+        this.state = 'open';
+      }
+      throw error;
+    }
+  }
+
+  reset(): void {
+    this.state = 'closed';
+    this.failureCount = 0;
+  }
+}
+```
+
+**Step 3: Write retry engine test**
+
+```typescript
+// packages/agent-runtime/src/__tests__/retry-engine.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { RetryEngine } from '../retry-engine.js';
+
+describe('RetryEngine', () => {
+  it('should succeed on first try without retrying', async () => {
+    const engine = new RetryEngine({ maxRetries: { transient: 3, permanent: 0, degraded: 2, unknown: 1 }, backoffBaseMs: 10, backoffMaxMs: 100, jitterEnabled: false });
+    const fn = vi.fn().mockResolvedValue('ok');
+    expect(await engine.execute(fn, 'transient')).toBe('ok');
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('should retry transient errors up to max', async () => {
+    const engine = new RetryEngine({ maxRetries: { transient: 2, permanent: 0, degraded: 1, unknown: 1 }, backoffBaseMs: 10, backoffMaxMs: 100, jitterEnabled: false });
+    const fn = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(new Error('timeout')).mockResolvedValue('ok');
+    expect(await engine.execute(fn, 'transient')).toBe('ok');
+    expect(fn).toHaveBeenCalledTimes(3);
+  });
+
+  it('should not retry permanent errors', async () => {
+    const engine = new RetryEngine({ maxRetries: { transient: 3, permanent: 0, degraded: 2, unknown: 1 }, backoffBaseMs: 10, backoffMaxMs: 100, jitterEnabled: false });
+    const fn = vi.fn().mockRejectedValue(new Error('invalid'));
+    await expect(engine.execute(fn, 'permanent')).rejects.toThrow('invalid');
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('should throw after exhausting retries', async () => {
+    const engine = new RetryEngine({ maxRetries: { transient: 2, permanent: 0, degraded: 1, unknown: 1 }, backoffBaseMs: 10, backoffMaxMs: 100, jitterEnabled: false });
+    const fn = vi.fn().mockRejectedValue(new Error('timeout'));
+    await expect(engine.execute(fn, 'transient')).rejects.toThrow('timeout');
+    expect(fn).toHaveBeenCalledTimes(3); // 1 initial + 2 retries
+  });
+});
+```
+
+**Step 4: Implement RetryEngine**
+
+```typescript
+// packages/agent-runtime/src/retry-engine.ts
+import type { ErrorClass, RetryPolicy } from '@heyworkly/core';
+
+export class RetryEngine {
+  private policy: RetryPolicy;
+
+  constructor(policy: RetryPolicy) {
+    this.policy = policy;
+  }
+
+  async execute<T>(fn: () => Promise<T>, errorClass: ErrorClass): Promise<T> {
+    const maxRetries = this.policy.maxRetries[errorClass];
+    let lastError: Error | undefined;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await fn();
+      } catch (error) {
+        lastError = error as Error;
+        if (attempt < maxRetries) {
+          const delay = Math.min(
+            this.policy.backoffBaseMs * Math.pow(2, attempt) +
+              (this.policy.jitterEnabled ? Math.random() * this.policy.backoffBaseMs : 0),
+            this.policy.backoffMaxMs,
+          );
+          await new Promise((r) => setTimeout(r, delay));
+        }
+      }
+    }
+    throw lastError;
+  }
+}
+```
+
+**Step 5: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add circuit breaker and retry engine for resilient operator execution"
+```
+
+---
+
+### Task 21c: Reliability Infrastructure - Saga Manager & Checkpoint Store
+
+**Files:**
+- Create: `packages/agent-runtime/src/saga-manager.ts`
+- Create: `packages/agent-runtime/src/checkpoint-store.ts`
+- Test: `packages/agent-runtime/src/__tests__/saga-manager.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/checkpoint-store.test.ts`
+
+**Step 1: Write saga manager test**
+
+```typescript
+// packages/agent-runtime/src/__tests__/saga-manager.test.ts
+import { describe, it, expect, vi } from 'vitest';
+import { SagaManager } from '../saga-manager.js';
+
+describe('SagaManager', () => {
+  it('should record steps and results', () => {
+    const saga = new SagaManager();
+    saga.record('step-1', 'create_file', { path: '/tmp/test.txt' });
+    saga.record('step-2', 'send_email', { to: 'user@example.com' });
+    expect(saga.completedSteps).toHaveLength(2);
+  });
+
+  it('should compensate in reverse order', async () => {
+    const saga = new SagaManager();
+    const compensations: string[] = [];
+
+    saga.record('step-1', 'create_file', { path: '/tmp/test.txt' });
+    saga.setCompensation('step-1', async () => { compensations.push('undo-file'); });
+
+    saga.record('step-2', 'send_email', { to: 'user@example.com' });
+    saga.setCompensation('step-2', async () => { compensations.push('undo-email'); });
+
+    await saga.compensate();
+
+    expect(compensations).toEqual(['undo-email', 'undo-file']);
+  });
+
+  it('should handle compensation failures gracefully', async () => {
+    const saga = new SagaManager();
+    saga.record('step-1', 'create_file', {});
+    saga.setCompensation('step-1', async () => { throw new Error('compensation failed'); });
+
+    // Should not throw, should log the error
+    await expect(saga.compensate()).resolves.not.toThrow();
+  });
+});
+```
+
+**Step 2: Implement SagaManager**
+
+```typescript
+// packages/agent-runtime/src/saga-manager.ts
+export interface SagaStep {
+  stepId: string;
+  action: string;
+  params: Record<string, unknown>;
+  compensation?: () => Promise<void>;
+}
+
+export class SagaManager {
+  completedSteps: SagaStep[] = [];
+  private compensationErrors: Error[] = [];
+
+  record(stepId: string, action: string, params: Record<string, unknown>): void {
+    this.completedSteps.push({ stepId, action, params });
+  }
+
+  setCompensation(stepId: string, compensation: () => Promise<void>): void {
+    const step = this.completedSteps.find((s) => s.stepId === stepId);
+    if (step) step.compensation = compensation;
+  }
+
+  async compensate(): Promise<void> {
+    for (const step of [...this.completedSteps].reverse()) {
+      if (step.compensation) {
+        try {
+          await step.compensation();
+        } catch (error) {
+          this.compensationErrors.push(error as Error);
+        }
+      }
+    }
+  }
+
+  getCompensationErrors(): Error[] {
+    return [...this.compensationErrors];
+  }
+
+  reset(): void {
+    this.completedSteps = [];
+    this.compensationErrors = [];
+  }
+}
+```
+
+**Step 3: Write checkpoint store test and implement (SQLite-backed state persistence)**
+
+```typescript
+// packages/agent-runtime/src/checkpoint-store.ts
+import type { StateCheckpoint, AgentStateMachineState } from '@heyworkly/core';
+
+export class CheckpointStore {
+  private checkpoints: Map<string, StateCheckpoint> = new Map();
+
+  save(runId: string, state: AgentStateMachineState, stepIndex: number, context: Record<string, unknown>): string {
+    const id = `cp-${runId}-${stepIndex}`;
+    this.checkpoints.set(id, { id, state, stepIndex, context, timestamp: Date.now() });
+    return id;
+  }
+
+  getLatest(runId: string): StateCheckpoint | undefined {
+    const checkpoints = [...this.checkpoints.values()]
+      .filter((cp) => cp.id.startsWith(`cp-${runId}`))
+      .sort((a, b) => b.timestamp - a.timestamp);
+    return checkpoints[0];
+  }
+
+  get(checkpointId: string): StateCheckpoint | undefined {
+    return this.checkpoints.get(checkpointId);
+  }
+}
+```
+
+**Step 4: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add saga manager for compensation rollback and checkpoint store for crash recovery"
+```
+
+---
+
+### Task 21d: Reliability Infrastructure - Reflexion Memory & Self-Corrector
+
+**Files:**
+- Create: `packages/agent-runtime/src/reflexion-memory.ts`
+- Create: `packages/agent-runtime/src/self-corrector.ts`
+- Test: `packages/agent-runtime/src/__tests__/reflexion-memory.test.ts`
+- Test: `packages/agent-runtime/src/__tests__/self-corrector.test.ts`
+
+**Step 1: Write reflexion memory test**
+
+```typescript
+// packages/agent-runtime/src/__tests__/reflexion-memory.test.ts
+import { describe, it, expect } from 'vitest';
+import { ReflexionMemory } from '../reflexion-memory.js';
+
+describe('ReflexionMemory', () => {
+  it('should store and retrieve insights by task type', () => {
+    const memory = new ReflexionMemory();
+    memory.addInsight('email-triage', 'Failed because I tried to send before checking draft content.');
+    memory.addInsight('email-triage', 'Need to verify recipient address format before sending.');
+    memory.addInsight('file-organize', 'Should check if target directory exists before moving files.');
+
+    const emailInsights = memory.getInsights('email-triage');
+    expect(emailInsights).toHaveLength(2);
+    expect(emailInsights[0].insight).toContain('draft content');
+
+    const fileInsights = memory.getInsights('file-organize');
+    expect(fileInsights).toHaveLength(1);
+  });
+
+  it('should increment use count when insight is used', () => {
+    const memory = new ReflexionMemory();
+    memory.addInsight('web-research', 'Always verify URLs before navigating.');
+    const insights = memory.getInsights('web-research');
+    expect(insights[0].useCount).toBe(0);
+
+    memory.markUsed(insights[0].id);
+    const updated = memory.getInsights('web-research');
+    expect(updated[0].useCount).toBe(1);
+  });
+
+  it('should prune insights with zero effectiveness', () => {
+    const memory = new ReflexionMemory();
+    memory.addInsight('test', 'Bad insight', 0);
+    memory.addInsight('test', 'Good insight', 5);
+    memory.prune('test', 1);
+    expect(memory.getInsights('test')).toHaveLength(1);
+    expect(memory.getInsights('test')[0].insight).toBe('Good insight');
+  });
+});
+```
+
+**Step 2: Implement ReflexionMemory**
+
+```typescript
+// packages/agent-runtime/src/reflexion-memory.ts
+import type { ReflexionInsight } from '@heyworkly/core';
+
+export class ReflexionMemory {
+  private insights: Map<string, ReflexionInsight[]> = new Map();
+  private idCounter = 0;
+
+  addInsight(taskType: string, insight: string, useCount = 0): ReflexionInsight {
+    const entry: ReflexionInsight = {
+      id: `ref-${++this.idCounter}`,
+      taskType,
+      failureDescription: '',
+      insight,
+      createdAt: Date.now(),
+      useCount,
+    };
+    if (!this.insights.has(taskType)) this.insights.set(taskType, []);
+    this.insights.get(taskType)!.push(entry);
+    return entry;
+  }
+
+  getInsights(taskType: string): ReflexionInsight[] {
+    return [...(this.insights.get(taskType) ?? [])];
+  }
+
+  markUsed(insightId: string): void {
+    for (const insights of this.insights.values()) {
+      const insight = insights.find((i) => i.id === insightId);
+      if (insight) { insight.useCount++; break; }
+    }
+  }
+
+  prune(taskType: string, minUseCount: number): void {
+    const insights = this.insights.get(taskType);
+    if (insights) {
+      this.insights.set(taskType, insights.filter((i) => i.useCount >= minUseCount));
+    }
+  }
+}
+```
+
+**Step 3: Write self-corrector (generates critique from failed step, produces corrected action)**
+
+```typescript
+// packages/agent-runtime/src/self-corrector.ts
+import type { VerificationResult } from '@heyworkly/core';
+
+export interface CorrectionResult {
+  canRetry: boolean;
+  unrecoverable: boolean;
+  correctedParams?: Record<string, unknown>;
+  critique: string;
+  insight: string; // For reflexion memory
+}
+
+export class SelfCorrector {
+  async correct(
+    step: { id: string; description: string; params: Record<string, unknown>; retryCount?: number },
+    result: unknown,
+    verification: VerificationResult,
+    generateCritique: (prompt: string) => Promise<string>,
+  ): Promise<CorrectionResult> {
+    const critiquePrompt = [
+      `Step "${step.description}" failed verification.`,
+      `Verification details: ${verification.details}`,
+      `Confidence: ${verification.confidence}`,
+      `Result: ${JSON.stringify(result)}`,
+      `What went wrong and what should be done differently?`,
+    ].join('\n');
+
+    const critique = await generateCritique(critiquePrompt);
+
+    const maxRetries = 3;
+    const canRetry = (step.retryCount ?? 0) < maxRetries && !verification.details.includes('permanent');
+
+    return {
+      canRetry,
+      unrecoverable: !canRetry && verification.confidence < 0.2,
+      correctedParams: canRetry ? step.params : undefined,
+      critique,
+      insight: `Failed at "${step.description}": ${critique}`,
+    };
+  }
+}
+```
+
+**Step 4: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add reflexion memory for learning from failures and self-corrector for step-level error recovery"
+```
+
+---
+
+### Task 21e: Reliability Infrastructure - Automation Router (Hybrid Pyramid)
+
+**Files:**
+- Create: `packages/agent-runtime/src/automation-router.ts`
+- Test: `packages/agent-runtime/src/__tests__/automation-router.test.ts`
+
+**Step 1: Write automation router test**
+
+```typescript
+// packages/agent-runtime/src/__tests__/automation-router.test.ts
+import { describe, it, expect } from 'vitest';
+import { AutomationRouter } from '../automation-router.js';
+
+describe('AutomationRouter', () => {
+  it('should route file organization to rule_based', () => {
+    const router = new AutomationRouter();
+    const result = router.route({ type: 'file_organize', params: { by: 'extension', path: '/tmp' } });
+    expect(result.layer).toBe('rule_based');
+  });
+
+  it('should route email classification to ai_workflow', () => {
+    const router = new AutomationRouter();
+    const result = router.route({ type: 'email_classify', params: { inbox: 'primary' } });
+    expect(result.layer).toBe('ai_workflow');
+  });
+
+  it('should route web research to autonomous_agent', () => {
+    const router = new AutomationRouter();
+    const result = router.route({ type: 'web_research', params: { topic: 'competitors' } });
+    expect(result.layer).toBe('autonomous_agent');
+  });
+
+  it('should route path validation to hard_coded', () => {
+    const router = new AutomationRouter();
+    const result = router.route({ type: 'validate_path', params: { path: '/etc/passwd' } });
+    expect(result.layer).toBe('hard_coded');
+  });
+
+  it('should default unknown tasks to autonomous_agent', () => {
+    const router = new AutomationRouter();
+    const result = router.route({ type: 'unknown_task', params: {} });
+    expect(result.layer).toBe('autonomous_agent');
+  });
+});
+```
+
+**Step 2: Implement AutomationRouter**
+
+```typescript
+// packages/agent-runtime/src/automation-router.ts
+import type { AutomationLayer, AutomationRouting } from '@heyworkly/core';
+
+interface TaskInput {
+  type: string;
+  params: Record<string, unknown>;
+}
+
+const ROUTING_RULES: AutomationRouting[] = [
+  // Layer 1: Hard-coded (zero-error, boolean logic)
+  { taskPattern: 'validate_path', layer: 'hard_coded', confidence: 1.0 },
+  { taskPattern: 'validate_budget', layer: 'hard_coded', confidence: 1.0 },
+  { taskPattern: 'check_permission', layer: 'hard_coded', confidence: 1.0 },
+
+  // Layer 2: Rule-based (structured, repeatable)
+  { taskPattern: 'file_organize', layer: 'rule_based', confidence: 0.95 },
+  { taskPattern: 'file_backup', layer: 'rule_based', confidence: 0.95 },
+  { taskPattern: 'cron_trigger', layer: 'rule_based', confidence: 1.0 },
+
+  // Layer 3: AI Workflow (NLU + deterministic pipeline)
+  { taskPattern: 'email_classify', layer: 'ai_workflow', confidence: 0.9 },
+  { taskPattern: 'email_triage', layer: 'ai_workflow', confidence: 0.85 },
+  { taskPattern: 'document_summarize', layer: 'ai_workflow', confidence: 0.85 },
+
+  // Layer 4: Autonomous Agent (unstructured, requires reasoning)
+  { taskPattern: 'web_research', layer: 'autonomous_agent', confidence: 0.7 },
+  { taskPattern: 'form_fill', layer: 'autonomous_agent', confidence: 0.6 },
+  { taskPattern: 'complex_workflow', layer: 'autonomous_agent', confidence: 0.5 },
+];
+
+export class AutomationRouter {
+  private rules: AutomationRouting[];
+
+  constructor(customRules?: AutomationRouting[]) {
+    this.rules = customRules ?? ROUTING_RULES;
+  }
+
+  route(task: TaskInput): AutomationRouting {
+    const match = this.rules.find((r) => task.type.includes(r.taskPattern));
+    return match ?? { taskPattern: task.type, layer: 'autonomous_agent', confidence: 0.5 };
+  }
+
+  addRule(rule: AutomationRouting): void {
+    this.rules.unshift(rule); // Higher priority for custom rules
+  }
+}
+```
+
+**Step 3: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add automation router for hybrid pyramid (deterministic-first task routing)"
+```
+
+---
+
 ## Phase 5: Polish & Launch (Weeks 17-20) - Task Outlines
 
 ### Task 22: Onboarding Flow
@@ -2223,10 +3076,29 @@ git commit -m "feat: add Electron desktop app shell with React UI, sidebar nav, 
 
 | Phase | Tasks | Key Deliverables |
 |---|---|---|
-| Phase 1 (Weeks 1-4) | Tasks 1-6 | Monorepo, core types, event bus, model router, security, Electron shell |
-| Phase 2 (Weeks 5-8) | Tasks 7-11 | MCP manager, filesystem/browser/shell operators, agent orchestrator |
-| Phase 3 (Weeks 9-12) | Tasks 12-16 | Skills engine, computer use, workflow builder, agent manager, permissions |
-| Phase 4 (Weeks 13-16) | Tasks 17-21 | Multi-agent, voice, Composio, skill store, audit log |
+| Phase 1 (Weeks 1-4) | Tasks 1-6 | Monorepo, core types (including reliability types), event bus, model router, security, Electron shell |
+| Phase 2 (Weeks 5-8) | Tasks 7-11 | MCP manager, filesystem/browser(DOM distillation)/shell operators, reliability-first agent orchestrator with state machine |
+| Phase 3 (Weeks 9-12) | Tasks 12-16 | Skills engine, computer use (Mixture-of-Grounding), workflow builder, agent manager, permissions |
+| Phase 4 (Weeks 13-16) | Tasks 17-21e | Multi-agent, voice, Composio, skill store, audit log, **reliability infrastructure** (circuit breaker, retry engine, saga manager, checkpoint store, reflexion memory, self-corrector, automation router) |
 | Phase 5 (Weeks 17-20) | Tasks 22-27 | Onboarding, templates, analytics, auto-update, docs, launch |
 
-**Total: 27 tasks across 5 phases over 20 weeks.**
+**Total: 31 tasks across 5 phases over 20 weeks.**
+
+## Reliability Architecture Summary
+
+The 5-layer reliability stack is integrated throughout the codebase:
+
+| Layer | Components | Implemented In |
+|---|---|---|
+| **L1: Grounding & Validation** | Mixture-of-Grounding, DOM distillation, schema validation, guardrails | Task 9 (browser), Task 13 (computer use), Task 2 (core types) |
+| **L2: Structured Execution** | State machine, hybrid automation pyramid, checkpointing, saga, circuit breaker | Task 11 (orchestrator), Task 21b (circuit breaker/retry), Task 21c (saga/checkpoint), Task 21e (automation router) |
+| **L3: Self-Correction** | Reflexion memory, step-level verification, backward correction, proactive planning | Task 11 (orchestrator), Task 21d (reflexion/self-corrector) |
+| **L4: Multi-Model Verification** | Cross-model consensus, verifier model, ensemble voting | Task 11 (orchestrator), Task 4 (model router) |
+| **L5: Human Oversight** | Approval gates, transparent reasoning, escalation, emergency stop | Task 5 (security), Task 16 (permissions integration) |
+
+**Key accuracy targets:**
+- Browser automation: 92%+ (vs 89.1% SOTA)
+- File operations: 99%+ (mostly deterministic)
+- Email automation: 98%+ (rule-based routing + AI classification)
+- Desktop GUI tasks: 40%+ (vs 34.5% SOTA)
+- Overall user satisfaction: 95%+ (human-in-the-loop as safety net)

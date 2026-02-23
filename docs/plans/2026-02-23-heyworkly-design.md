@@ -167,20 +167,365 @@ Results shown in dashboard with full action log
 
 Users create named agents with specific roles, skills, and operator access. The supervisor coordinates multi-agent workflows, resolves conflicts, and merges results.
 
+### 3.4 Reliability & Accuracy Architecture (The Five-Layer Reliability Stack)
+
+Achieving near-100% accuracy requires a defense-in-depth approach. No single technique achieves perfect reliability - the path requires combining multiple complementary strategies. This architecture is informed by state-of-the-art research: Agent S2 (34.5% OSWorld), OpenAI CUA (87% WebVoyager), Browser Use (89.1% WebVoyager), Reflexion, ARPO, and production agent patterns from Salesforce Agentforce, LangGraph, and CrewAI.
+
+```
++------------------------------------------------------------------+
+|  LAYER 5: HUMAN OVERSIGHT                                         |
+|  Human-in-the-loop gates for high-risk decisions                  |
+|  Transparent reasoning sidebar (Mariner pattern)                  |
+|  Approval gates before irreversible actions                       |
+|  Configurable escalation thresholds                               |
++------------------------------------------------------------------+
+|  LAYER 4: MULTI-MODEL VERIFICATION                                |
+|  Cross-model consensus for critical decisions                     |
+|  Ensemble voting for ambiguous situations                         |
+|  Verifier model checks executor model's output                   |
+|  Diversity-maximized model selection                              |
++------------------------------------------------------------------+
+|  LAYER 3: SELF-CORRECTION LOOPS                                   |
+|  Reflexion memory across attempts (learn from failures)           |
+|  Step-level verification (not just post-hoc)                     |
+|  Geometric budgeting (more verification at critical steps)       |
+|  Backward correction (Agent S2 pattern)                          |
++------------------------------------------------------------------+
+|  LAYER 2: STRUCTURED EXECUTION                                    |
+|  Deterministic state machine controls agent flow                  |
+|  Hybrid automation pyramid (deterministic first, LLM only        |
+|  when needed) -> Checkpointing at every state transition         |
+|  Saga pattern for multi-step compensation on failure             |
+|  Circuit breakers for external dependencies                      |
++------------------------------------------------------------------+
+|  LAYER 1: GROUNDING & VALIDATION                                  |
+|  Mixture-of-Grounding for UI interaction (Agent S2 pattern)      |
+|  DOM distillation for web content (Browser Use pattern)          |
+|  Schema-enforced structured outputs                              |
+|  Input/output guardrails -> Automated testing for code changes   |
++------------------------------------------------------------------+
+```
+
+#### 3.4.1 Layer 1: Grounding & Validation
+
+**Problem**: LLMs hallucinate actions, misidentify UI elements, and produce malformed outputs.
+
+**Mixture-of-Grounding (MoG)** - Inspired by Agent S2's architecture that achieved 34.5% on OSWorld:
+- **Visual Grounding Expert**: Vision model (UI-TARS, GPT-4o) converts natural-language descriptions into precise pixel coordinates
+- **Textual Grounding Expert**: OCR (Tesseract) locates specific text sequences on screen
+- **Structural Grounding Expert**: DOM/accessibility tree for structured element access
+- The orchestrator reasons about which expert to invoke per action based on target type
+
+```typescript
+interface GroundingRouter {
+  route(action: AgentStep, observation: ScreenObservation): GroundingExpert;
+}
+
+type GroundingExpert = 'visual' | 'textual' | 'structural';
+
+// Visual: screenshot -> vision model -> pixel coordinates
+// Textual: screenshot -> OCR -> text location -> coordinates
+// Structural: DOM/a11y tree -> CSS selector -> element bounds
+```
+
+**DOM Distillation** - Inspired by Browser Use (89.1% WebVoyager):
+- Strip raw DOM (10,000+ nodes) to ~50 labeled interactive elements
+- Each element gets a numeric ID the LLM can reference
+- Eliminates noise, giving the LLM a clean, actionable representation
+
+**Schema-Enforced Outputs**: Every LLM response is validated against a JSON schema before execution. Invalid outputs trigger a re-prompt with the schema definition and the error.
+
+**Input/Output Guardrails**:
+- Input: Prompt injection detection, PII filtering, structured input schemas
+- Output: JSON schema validation, hallucination cross-referencing, toxicity filtering
+- Action: Permission checks, rate limits, scope enforcement
+
+#### 3.4.2 Layer 2: Structured Execution
+
+**Problem**: Autonomous LLMs are unpredictable. Pure LLM-driven agents fail in novel ways.
+
+**Hybrid Automation Pyramid** - Route every task through layers bottom-up:
+
+```
+Layer 4: [  LLM Autonomous Agent    ]  <- Non-deterministic, adaptive
+Layer 3: [  AI Workflow (LLM+rules) ]  <- Semi-deterministic
+Layer 2: [  Rule-Based Automation   ]  <- Fully deterministic
+Layer 1: [  Hard-Coded Logic        ]  <- Boolean, zero-error
+```
+
+| Layer | Use When | Example |
+|-------|----------|---------|
+| Hard-coded | Zero error tolerance, regulated | Path validation, budget enforcement |
+| Rule-based | Structured, repeatable tasks | Invoice parsing, file categorization |
+| AI Workflow | Need NLU in a pipeline | Email classification -> rule-based routing |
+| Autonomous | Unstructured, requires reasoning | Complex research, novel web tasks |
+
+**Deterministic State Machine (Guided Determinism)** - Inspired by Salesforce Agentforce:
+
+```typescript
+// Agent flow is controlled by a state machine
+// LLMs handle natural language WITHIN each state
+// Transitions between states are deterministic
+
+type AgentState =
+  | 'planning'
+  | 'grounding'
+  | 'executing'
+  | 'verifying'
+  | 'self_correcting'
+  | 'awaiting_approval'
+  | 'compensating'
+  | 'completed'
+  | 'failed';
+
+interface StateTransition {
+  from: AgentState;
+  to: AgentState;
+  condition: (context: AgentContext) => boolean;
+  onTransition?: (context: AgentContext) => void;
+}
+```
+
+**Checkpointing**: State is persisted at every transition. If the process crashes, it resumes from the last checkpoint. Uses LangGraph-style persistent checkpointing.
+
+**Saga Pattern**: Multi-step operations record compensation actions. On failure, steps are undone in reverse order:
+
+```
+Step 1: Create file -> Compensation: Delete file
+Step 2: Send email -> Compensation: Send retraction
+Step 3: Update CRM  -> FAILS
+-> Compensate Step 2 (send retraction)
+-> Compensate Step 1 (delete file)
+```
+
+**Circuit Breakers**: External dependencies (APIs, MCP servers) are wrapped in circuit breakers. After N failures, the circuit opens and requests fail fast instead of timing out. After a cooldown, a single probe tests recovery.
+
+#### 3.4.3 Layer 3: Self-Correction Loops
+
+**Problem**: Even with good grounding, agents make mistakes. They need to detect and fix errors mid-execution.
+
+**Reflexion (Verbal Reinforcement Learning)** - Inspired by Shinn et al., 2023:
+
+```
+Attempt 1: [actions...] -> FAIL
+Reflection: "I failed because I clicked submit before
+             filling the required email field."
+Stored in long-term memory.
+
+Attempt 2: [actions informed by reflection...] -> FAIL
+Reflection: "Email was filled but format was wrong.
+             Need to validate format before submitting."
+Stored in long-term memory.
+
+Attempt 3: [actions informed by ALL reflections...] -> SUCCESS
+```
+
+Three components:
+1. **Actor**: Generates actions from observations
+2. **Evaluator**: Scores trajectory (success/fail/heuristic)
+3. **Self-Reflector**: Distills failures into linguistic insights stored in long-term memory
+
+**Step-Level Verification** (not just post-hoc):
+
+```typescript
+for (const step of plan.steps) {
+  const preScreenshot = await captureScreen();
+  const result = await execute(step);
+  const postScreenshot = await captureScreen();
+
+  const verification = await verifyStep(step, result, preScreenshot, postScreenshot);
+
+  if (verification.confidence < CONFIDENCE_THRESHOLD) {
+    const critique = await model.evaluate({
+      prompt: "What went wrong? What should I do differently?",
+      context: { step, result, expected: step.expectedOutcome }
+    });
+    const correctedStep = await model.generate({
+      context: { originalPlan: plan, critique, currentState }
+    });
+    await execute(correctedStep);
+  }
+}
+```
+
+**Geometric Budgeting**: Allocate more verification compute to:
+- High-uncertainty steps (measured by token entropy)
+- Steps with irreversible consequences (file deletes, email sends)
+- Steps at critical decision points
+
+**Backward Correction** (Agent S2 pattern): After completing a subgoal, re-evaluate whether previously completed subgoals are still correct. If the current state invalidates earlier work, go back and fix it.
+
+**Proactive Hierarchical Planning** (Agent S2): Unlike reactive planning that adjusts only after failures, PHP continuously refines the remaining plan after each successful subgoal:
+- **Manager**: High-level task decomposition and subgoal generation
+- **Worker**: Low-level action execution within each subgoal
+- Plans are dynamically refined based on evolving observations, not just on failure
+
+#### 3.4.4 Layer 4: Multi-Model Verification
+
+**Problem**: A single model has systematic blind spots. Multiple models catch different errors.
+
+**Cross-Model Verification** for critical decisions:
+
+```typescript
+async function verifyWithConsensus(
+  action: AgentStep,
+  primaryResult: any,
+  context: AgentContext
+): Promise<ConsensusResult> {
+  const models = ['claude-sonnet', 'gpt-4o', 'gemini-2.5-pro'];
+
+  const evaluations = await Promise.all(
+    models.map(model =>
+      evaluate(model, {
+        prompt: "Is this action correct? What could go wrong?",
+        context: { action, result: primaryResult, state: context }
+      })
+    )
+  );
+
+  const consensus = computeConsensus(evaluations);
+  if (consensus.agreement < 0.67) {
+    return { action: 'escalate_to_human', reason: 'Models disagree' };
+  }
+  return { action: 'proceed', confidence: consensus.agreement };
+}
+```
+
+**When to use consensus** (not every step - too expensive):
+- Irreversible actions (sending emails, deleting files, financial transactions)
+- High-ambiguity situations (multiple valid interpretations)
+- User-configured "high-stakes" task categories
+
+**Verifier Model Pattern**: A separate model specifically evaluates the executor model's output. This asymmetric approach is cheaper than full consensus and catches many errors.
+
+#### 3.4.5 Layer 5: Human Oversight
+
+**Problem**: Even multi-model consensus can be wrong. Humans are the final safety net.
+
+**Configurable Escalation Thresholds**:
+- **Always require approval**: Tier 1 security (all non-read actions)
+- **Approve when uncertain**: Confidence < threshold (configurable, default 80%)
+- **Approve for irreversible**: Email sends, file deletes, financial actions
+- **Autonomous with logging**: Tier 3 (all actions logged with screenshots)
+
+**Transparent Reasoning Sidebar** (Google Mariner pattern):
+- Step-by-step plan visible in real-time
+- User can intervene, modify, or cancel at any point
+- Agent reasoning is shown alongside actions ("I see the form, filling date field...")
+
+**Human Feedback Loop**: When humans correct an agent's action, the correction is stored as a Reflexion-style insight that improves future runs.
+
+#### 3.4.6 Reliability Decision Matrix
+
+| Scenario | Required Techniques |
+|----------|-------------------|
+| Web automation | DOM distillation + Visual grounding + Observe-Plan-Act loop |
+| File operations | Deterministic rules + Path validation + Auto-backup + Verify |
+| Email/messaging | Multi-model verification + Human approval + Saga compensation |
+| Code generation | Deterministic test loop + Linter guardrails + AgentLess pipeline |
+| Multi-step workflows | State machine + Checkpointing + Saga pattern + Human gates |
+| Knowledge-intensive tasks | ReAct + Multi-model consensus + Reflexion memory |
+| High-stakes decisions | Tree-of-Thought + Ensemble voting + Human-in-the-loop |
+
+#### 3.4.7 Error Recovery Patterns
+
+```
+Error Detected
+    |
+    v
+Classify Error Type
+    |
+    +-- Transient (network, rate limit) -> Retry with exponential backoff + jitter (max 3)
+    |
+    +-- Permanent (invalid input, auth) -> Fail fast, report to user
+    |
+    +-- Degraded (partial failure) -> Graceful degradation:
+    |       Try fallback approach
+    |       -> If fallback fails, try deterministic handler
+    |       -> If all fail, escalate to human
+    |
+    +-- Unknown -> Log, circuit breaker check, escalate
+```
+
+**Graceful Degradation Chain**:
+1. Full capability agent (primary model)
+2. Reduced capability agent (fallback model)
+3. Deterministic rule-based handler (no LLM)
+4. Human escalation
+
+#### 3.4.8 Accuracy Benchmarks & Targets
+
+| Benchmark | Current SOTA | HeyWorkly Target | How |
+|-----------|-------------|-------------------|-----|
+| WebVoyager (browser tasks) | 89.1% (Browser Use) | 92%+ | DOM distillation + MoG + self-correction |
+| OSWorld (desktop tasks) | 34.5% (Agent S2) | 40%+ | Proactive planning + backward correction + MoG |
+| SWE-bench Lite (code) | 32% (AgentLess) | 35%+ | Deterministic test loop + linter guardrails |
+| Email automation | N/A | 98%+ | Rule-based routing + LLM classification |
+| File organization | N/A | 99%+ | Deterministic rules + LLM for ambiguous cases |
+| User satisfaction | N/A | 95%+ | Human-in-the-loop + transparent reasoning |
+
+**Key insight**: The hybrid pyramid means 60-80% of common tasks are handled deterministically (near 100% accuracy). LLM-driven autonomy is reserved for the remaining 20-40% where deterministic rules can't handle the ambiguity.
+
+#### 3.4.9 MCP Reliability Patterns
+
+**Idempotent Tool Design**: MCP tools are marked `idempotent: true` when repeated calls have no additional effect. This enables safe retries.
+
+**Error Responses**: Use the MCP `isError` flag to help LLMs understand failures:
+```json
+{
+  "content": [{"type": "text", "text": "Rate limited. Retry after 30s."}],
+  "isError": true
+}
+```
+
+**Errors That Teach**: Error messages include actionable guidance ("Rate limited, retry after 30 seconds or reduce batch size to 50") rather than just error codes.
+
+**Partial Failure Recovery**: Multi-step MCP operations use the saga pattern. If step 3 of 5 fails, steps 1-2 are compensated in reverse order.
+
+**Long-Running Task Tracking**: Uses MCP's Tasks abstraction (2025-11 spec) for tracking async server work, queryable for status and results.
+
 ---
 
 ## 4. Component Details
 
 ### 4.1 Agent Orchestrator (The Brain)
 
-The orchestrator is the core reasoning loop. For each user task:
+The orchestrator implements a reliability-first reasoning loop governed by a deterministic state machine with LLM intelligence at each state. This combines the structured execution of Salesforce Agentforce's "guided determinism" with the adaptive self-correction of Agent S2's proactive hierarchical planning.
 
-1. **Plan** - LLM breaks the task into ordered steps with dependencies
-2. **Route** - Each step is mapped to the best operator(s) and optionally delegated to a specialized agent
-3. **Execute** - Operator runs the action, streams progress back
-4. **Verify** - LLM checks the result (screenshot comparison, API response validation)
-5. **Recover** - On failure: retry, try alternate approach, or escalate to human
-6. **Learn** - Successful workflows are saved as reusable templates
+**Core Loop: Plan -> Ground -> Execute -> Verify -> Correct -> Learn**
+
+```
+                    +------> [PLAN] -------+
+                    |           |           |
+                    |           v           |
+                    |       [GROUND]        |
+                    |           |           |
+                    |           v           |
+                    |       [EXECUTE]       |
+                    |           |           |
+                    |           v           |
+                    |       [VERIFY] -----> PASS -> Next step
+                    |           |                     |
+                    |         FAIL                    v
+                    |           |              [LEARN] (save success)
+                    |           v
+                    |     [SELF-CORRECT]
+                    |           |
+                    |     +-----+-----+
+                    |     |           |
+                    |   Retry      Escalate
+                    |     |           |
+                    +-----+     [HUMAN GATE]
+```
+
+For each user task:
+
+1. **Plan** (Proactive Hierarchical Planning) - Manager model breaks task into subgoals. Plans are continuously refined after each successful subgoal, not just after failures.
+2. **Ground** (Mixture-of-Grounding) - Route to the right grounding expert: visual (vision model), textual (OCR), or structural (DOM/a11y tree) based on target type.
+3. **Execute** - Operator runs the action within state machine constraints, with checkpointing.
+4. **Verify** (Step-Level) - Verify each step immediately via screenshot diff, API response validation, or file check. Geometric budgeting allocates more verification to critical/irreversible steps.
+5. **Self-Correct** - On failure: Reflexion-style critique generates insight, backward correction checks prior subgoals, retry with correction or escalate.
+6. **Learn** - Successful workflows saved as templates. Failed attempts stored as Reflexion insights in long-term memory for future improvement.
 
 ```typescript
 interface AgentStep {
@@ -188,15 +533,23 @@ interface AgentStep {
   description: string;
   operator: 'computer-use' | 'browser' | 'mcp' | 'filesystem' | 'shell';
   delegateTo?: string;
-  params: Record<string, any>;
-  verifyWith?: 'screenshot' | 'api-response' | 'file-check';
+  params: Record<string, unknown>;
+  verifyWith: 'screenshot-diff' | 'api-response' | 'file-check' | 'multi-model' | 'none';
+  groundingStrategy: 'visual' | 'textual' | 'structural' | 'auto';
+  riskLevel: 'low' | 'medium' | 'high' | 'critical';
+  reversible: boolean;
+  compensationAction?: AgentStep;
   fallback?: AgentStep;
+  maxRetries: number;
 }
 
 interface AgentPlan {
   goal: string;
   steps: AgentStep[];
   parallel_groups?: string[][];
+  checkpoints: string[];          // Step IDs where state is persisted
+  reflexionMemory: string[];      // Insights from past attempts
+  adaptivePlanVersion: number;    // Incremented on each plan refinement
 }
 ```
 
@@ -231,19 +584,42 @@ interface ModelConfig {
 - See cost tracking in real-time
 - Fallback to cheaper models when budget limits approach
 
-### 4.3 Computer Use Operator (Vision)
+### 4.3 Computer Use Operator (Vision + Mixture-of-Grounding)
 
-Hybrid approach for maximum reliability:
+Implements Agent S2's Mixture-of-Grounding architecture for maximum accuracy:
 
-- **Vision model** (via OpenRouter: Claude computer use, GPT-4o vision, or Gemini) takes screenshots and decides actions
-- **Action executor** translates high-level actions (click x,y / type text / scroll) into OS-level events via `robotjs` or `nut.js`
-- **DOM-aware browser mode** uses Playwright's accessibility tree for faster, more reliable browser interactions when possible
+- **Visual Grounding Expert**: Vision model (Claude computer use, GPT-4o, Gemini) converts natural-language descriptions into precise pixel coordinates. Used for novel UI elements, images, custom controls.
+- **Textual Grounding Expert**: OCR (Tesseract/system OCR) locates specific text sequences on screen. Used for text-heavy interfaces, forms, menus.
+- **Structural Grounding Expert**: DOM/accessibility tree for structured element access. Used for web apps, standard UI components, spreadsheets.
+- **Action executor** translates high-level actions into OS-level events via `nut.js`
+- The orchestrator's grounding router decides which expert to invoke per action
 
 ```
-Screenshot -> Vision Model -> Action Plan -> OS Event Injection
-                ^                              |
-         Verify (new screenshot)        Execute (click/type/scroll)
+Screenshot -> Grounding Router -> Expert Selection
+                                     |
+                    +----------------+----------------+
+                    |                |                 |
+              Visual Expert    Textual Expert   Structural Expert
+              (Vision Model)   (OCR Engine)     (DOM/A11y Tree)
+                    |                |                 |
+                    +--------> Coordinates <-----------+
+                                     |
+                               Action Executor
+                                     |
+                              OS Event Injection
+                                     |
+                         Verify (new screenshot diff)
+                                     |
+                     Match expected? --NO--> Self-Correct
+                           |
+                          YES
+                           |
+                      Next Step
 ```
+
+**Screenshot Diffing Verification**: After every action, capture post-screenshot and compare with expected visual change. If no change detected (action had no effect), retry. If unexpected change detected, trigger investigation.
+
+**DOM Distillation (Browser Use pattern)**: When operating in browser, strip raw HTML to essential interactive elements with numeric IDs, giving the LLM a clean representation instead of raw pixels or full DOM.
 
 ### 4.4 MCP Integration Layer
 
@@ -1063,16 +1439,18 @@ heyworkly/
 
 | Risk | Impact | Probability | Mitigation |
 |---|---|---|---|
-| **AI model reliability** (hallucinations, errors) | High | High | Verify step in orchestrator, human-in-the-loop gate, undo system |
-| **Security vulnerabilities** | Critical | Medium | Tiered permissions, sandboxing, credential vault, regular security audits |
-| **OpenRouter dependency** | Medium | Low | Abstract model router layer; can add direct provider APIs as fallback |
-| **MCP ecosystem changes** | Medium | Low | MCP is now under Linux Foundation governance; standard is stable |
+| **AI model reliability** (hallucinations, errors) | High | High | 5-layer reliability stack: grounding validation, deterministic state machine, self-correction loops with Reflexion memory, multi-model verification for critical actions, human-in-the-loop gates. Hybrid automation pyramid handles 60-80% of tasks deterministically. |
+| **Computer use accuracy** | High | Medium | Mixture-of-Grounding (visual + textual + structural experts), DOM distillation for browser, screenshot diff verification after every action, backward correction for subgoal invalidation, proactive hierarchical planning |
+| **Security vulnerabilities** | Critical | Medium | Tiered permissions (0-3), sandboxing, credential vault, input/output guardrails, schema-enforced outputs, circuit breakers, regular security audits |
+| **Multi-step workflow failures** | High | High | Saga pattern with compensation actions, checkpointing at every state transition, graceful degradation chain (full agent -> fallback agent -> deterministic handler -> human), classified retry with exponential backoff |
+| **OpenRouter dependency** | Medium | Low | Abstract model router layer; can add direct provider APIs as fallback; circuit breaker prevents cascading failures |
+| **MCP ecosystem changes** | Medium | Low | MCP now under Linux Foundation governance; standard is stable; idempotent tool design enables safe retries |
 | **Electron performance** | Medium | Medium | Lazy loading, worker threads for heavy computation, profile-based optimization |
-| **Competition from big tech** | High | High | Focus on indie/solo worker niche that big tech ignores; model-agnostic advantage |
-| **User trust** (giving AI computer access) | High | High | Conservative defaults (Tier 0), clear audit logs, emergency stop, gradual trust building |
+| **Competition from big tech** | High | High | Focus on indie/solo worker niche that big tech ignores; model-agnostic advantage; reliability architecture as competitive moat |
+| **User trust** (giving AI computer access) | High | High | Conservative defaults (Tier 0), transparent reasoning sidebar, clear audit logs, emergency stop, gradual trust building through demonstrated reliability |
 | **Pricing competition** | Medium | Medium | Free tier for growth; value-based pricing on time saved, not features |
-| **Skill marketplace quality** | Medium | Medium | Review process for marketplace submissions, malware scanning, rating system |
-| **Computer use accuracy** | High | Medium | Hybrid approach (DOM when possible, vision as fallback), user verification for critical actions |
+| **Skill marketplace quality** | Medium | Medium | Review process, malware scanning, rating system, schema-enforced skill outputs |
+| **Cascading agent failures** | High | Medium | Circuit breakers on all external dependencies, error classification (transient/permanent/degraded), saga compensation for rollback, fail-fast validation of preconditions before expensive operations |
 
 ---
 
@@ -1088,13 +1466,31 @@ heyworkly/
 | Browser Use | browser-use | N/A | Reference for browser automation patterns |
 | Playwright | microsoft/playwright | N/A | Browser automation engine |
 
-## Appendix B: Key Research Papers
+## Appendix B: Key Research Papers & References
 
+**Computer Use Agents:**
+- **Agent S2** (Simular AI): Compositional generalist-specialist framework, Mixture-of-Grounding, Proactive Hierarchical Planning. 34.5% OSWorld, 52.8% improvement on WindowsAgentArena. (arXiv: 2504.00906)
 - **UI-TARS**: "Pioneering Automated GUI Interaction with Native Agents" (arXiv: 2501.12326)
 - **OSWorld**: "Benchmarking Multimodal Agents for Open-Ended Tasks in Real Computer Environments" (arXiv: 2404.07972)
 - **OS-Agent Survey**: Survey on LLM-based agents using Computer, Phone and Browser (ACL 2025 Oral)
-- **ARPO**: End-to-end reinforcement learning reaching 29.9% on OSWorld variants
-- **Agent S2**: Outperforming Claude 3.7 with 34.5% on OSWorld in 50 steps
+- **OpenAI CUA**: Computer-Using Agent. SL + RL training. 87% WebVoyager, 58.1% WebArena, 38.1% OSWorld.
+- **Google Mariner**: Gemini 2.0 Observe-Plan-Act loop. 83.5% WebVoyager.
+- **Browser Use**: DOM distillation + Playwright. 89.1% WebVoyager. Open-source.
+- **ShowUI**: Vision-Language-Action model for GUI agents. CVPR 2025.
+
+**Reliability & Self-Correction:**
+- **Reflexion** (Shinn et al., 2023): Verbal reinforcement learning with self-reflection memory. +22% AlfWorld, +20% HotPotQA.
+- **ARPO**: Agentic Reinforced Policy Optimization. Entropy-based adaptive rollout + advantage attribution. ICLR 2026.
+- **Hashgraph Consensus**: Byzantine fault-tolerant multi-model consensus. (arXiv: 2505.03553)
+- **ReAct**: Reasoning + Acting pattern for grounded agent decision-making.
+
+**Production Patterns:**
+- **Salesforce Agentforce**: Agent Graph - Guided Determinism with Hybrid Reasoning.
+- **LangGraph**: Graph-based state machines with persistent checkpointing, human-in-the-loop, time travel debugging.
+- **AgentLess**: Three-phase deterministic pipeline (localize, repair, validate). 32% SWE-bench Lite at $0.70/issue.
+- **SWE-agent**: Configurable LLM-based GitHub issue solving. 12.29% SWE-bench.
+- **Guardrails AI**: Schema-enforced output validation for LLMs.
+- **MCP Specification 2025-11-25**: Tasks abstraction, Streamable HTTP transport, idempotent tools.
 
 ---
 
