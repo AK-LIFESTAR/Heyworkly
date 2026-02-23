@@ -484,6 +484,59 @@ Classify Error Type
 
 **Long-Running Task Tracking**: Uses MCP's Tasks abstraction (2025-11 spec) for tracking async server work, queryable for status and results.
 
+**MCP Connection Management**: Each MCP server connection is supervised with:
+- Health checks via MCP `ping` method every 30 seconds
+- Automatic reconnection with exponential backoff + jitter
+- Process supervisor for stdio-based servers (auto-restart on crash)
+- Circuit breaker per server: after N consecutive failures, stop routing calls for cooldown
+
+**Post-Action Verification (Read-After-Write)**: For mutating MCP tool calls, verify by reading back:
+1. Execute mutation (create file, send email, update CRM)
+2. Read back the result (get file, check sent folder, query CRM)
+3. Compare critical fields against expected state
+4. If discrepancies found, trigger self-correction or escalation
+
+**Token Bucket Rate Limiting**: Per-provider rate limiting with adaptive adjustment from response headers. Priority queue ensures critical operations execute first when rate-limited.
+
+#### 3.4.10 Observability Architecture
+
+Every agent action is traced with OpenTelemetry-compatible spans for full visibility:
+
+```
+Agent Run (root span)
+├── LLM Call: Planning (model, tokens, latency, cost)
+├── Grounding: Visual Expert (confidence, coordinates)
+├── Tool Call: MCP gmail.list_unread (server, success, latency)
+├── LLM Call: Reasoning (model, tokens)
+├── Tool Call: MCP gmail.send_reply (server, success, latency)
+├── Verification: Screenshot Diff (confidence, passed)
+└── Self-Correction: Reflexion (insight stored)
+```
+
+**Metrics tracked**: Token usage per model, tool success/failure rates, verification pass rates, self-correction frequency, human escalation rate, cost per task, latency per step.
+
+**Alerting**: Quality degradation alerts when tool failure rate exceeds threshold or verification pass rate drops below baseline.
+
+#### 3.4.11 Caching Strategy
+
+**Semantic Cache**: Cache LLM responses for similar inputs using embedding-based similarity (threshold 0.95). Reduces cost and latency for repeated/similar tasks.
+
+**Tool Result Cache**: TTL-based caching for read-only MCP tool calls:
+- `get_weather`: 5 min TTL
+- `search_documents`: 1 min TTL
+- `list_files`: 30 sec TTL
+- Mutating tools (create, send, delete): NEVER cached
+
+**Parallel Tool Execution**: When the LLM requests multiple independent tool calls in one response, execute them concurrently for lower latency.
+
+#### 3.4.12 Resilience Testing Strategy
+
+**Mock MCP Servers**: In-process mock servers using `@modelcontextprotocol/sdk` InMemoryTransport for unit tests. No network needed.
+
+**Record/Replay**: Record real MCP interactions during development, replay deterministically in CI/CD tests.
+
+**Chaos Testing**: Fault injection proxy wrapping MCP clients injects random latency, failures, and timeouts to verify the agent handles all failure modes gracefully.
+
 ---
 
 ## 4. Component Details

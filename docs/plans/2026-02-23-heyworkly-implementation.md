@@ -3039,6 +3039,258 @@ git commit -m "feat: add automation router for hybrid pyramid (deterministic-fir
 
 ---
 
+### Task 21f: Reliability Infrastructure - Observability (OpenTelemetry Tracing)
+
+**Files:**
+- Create: `packages/agent-runtime/src/observability.ts`
+- Create: `packages/agent-runtime/src/metrics.ts`
+- Test: `packages/agent-runtime/src/__tests__/observability.test.ts`
+
+**Key implementation:**
+
+```typescript
+// packages/agent-runtime/src/observability.ts
+// Wraps agent operations in OpenTelemetry-compatible spans
+
+export interface SpanAttributes {
+  'agent.id': string;
+  'agent.run_id': string;
+  'agent.step_id'?: string;
+  'llm.model'?: string;
+  'llm.input_tokens'?: number;
+  'llm.output_tokens'?: number;
+  'llm.cost_usd'?: number;
+  'llm.latency_ms'?: number;
+  'tool.name'?: string;
+  'tool.server'?: string;
+  'tool.success'?: boolean;
+  'verification.method'?: string;
+  'verification.confidence'?: number;
+  'verification.passed'?: boolean;
+  'grounding.strategy'?: string;
+  'grounding.confidence'?: number;
+  'error.class'?: string;
+  'error.message'?: string;
+}
+
+export class AgentTracer {
+  private spans: Array<{ name: string; attributes: Partial<SpanAttributes>; startTime: number; endTime?: number; children: string[] }> = [];
+
+  startSpan(name: string, attributes: Partial<SpanAttributes>): string {
+    const id = `span-${this.spans.length}`;
+    this.spans.push({ name, attributes, startTime: Date.now(), children: [] });
+    return id;
+  }
+
+  endSpan(spanId: string, additionalAttributes?: Partial<SpanAttributes>): void {
+    const index = parseInt(spanId.split('-')[1]);
+    const span = this.spans[index];
+    if (span) {
+      span.endTime = Date.now();
+      if (additionalAttributes) Object.assign(span.attributes, additionalAttributes);
+    }
+  }
+
+  getTrace(): typeof this.spans {
+    return [...this.spans];
+  }
+
+  // Aggregate metrics for dashboard
+  getMetrics(): {
+    totalTokens: number;
+    totalCostUsd: number;
+    toolSuccessRate: number;
+    verificationPassRate: number;
+    avgLatencyMs: number;
+  } {
+    const toolSpans = this.spans.filter(s => s.attributes['tool.name']);
+    const verifySpans = this.spans.filter(s => s.attributes['verification.method']);
+    const llmSpans = this.spans.filter(s => s.attributes['llm.model']);
+
+    return {
+      totalTokens: llmSpans.reduce((sum, s) => sum + (s.attributes['llm.input_tokens'] ?? 0) + (s.attributes['llm.output_tokens'] ?? 0), 0),
+      totalCostUsd: llmSpans.reduce((sum, s) => sum + (s.attributes['llm.cost_usd'] ?? 0), 0),
+      toolSuccessRate: toolSpans.length ? toolSpans.filter(s => s.attributes['tool.success']).length / toolSpans.length : 1,
+      verificationPassRate: verifySpans.length ? verifySpans.filter(s => s.attributes['verification.passed']).length / verifySpans.length : 1,
+      avgLatencyMs: llmSpans.length ? llmSpans.reduce((sum, s) => sum + (s.attributes['llm.latency_ms'] ?? 0), 0) / llmSpans.length : 0,
+    };
+  }
+}
+```
+
+**Step: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+git add packages/agent-runtime/
+git commit -m "feat: add observability tracing for agent runs with span-based metrics"
+```
+
+---
+
+### Task 21g: Reliability Infrastructure - Tool Result Cache & Semantic Cache
+
+**Files:**
+- Create: `packages/agent-runtime/src/tool-cache.ts`
+- Create: `packages/model-router/src/semantic-cache.ts`
+- Test: `packages/agent-runtime/src/__tests__/tool-cache.test.ts`
+- Test: `packages/model-router/src/__tests__/semantic-cache.test.ts`
+
+**Key implementation:**
+
+```typescript
+// packages/agent-runtime/src/tool-cache.ts
+// TTL-based caching for read-only MCP tool results
+
+export class ToolResultCache {
+  private cache = new Map<string, { result: unknown; timestamp: number }>();
+
+  // TTL config per tool (seconds). undefined = never cache (mutating tools)
+  private ttlConfig: Record<string, number | undefined> = {
+    'list_files': 30,
+    'search_documents': 60,
+    'get_weather': 300,
+    'get_user_profile': 3600,
+    // Mutating tools - never cached
+    'create_file': undefined,
+    'send_email': undefined,
+    'delete_record': undefined,
+  };
+
+  getOrExecute(toolName: string, args: Record<string, unknown>, executeFn: () => Promise<unknown>): Promise<unknown> {
+    const ttl = this.ttlConfig[toolName];
+    if (ttl === undefined) return executeFn(); // Never cache mutating tools
+
+    const key = this.makeKey(toolName, args);
+    const cached = this.cache.get(key);
+    if (cached && Date.now() - cached.timestamp < ttl * 1000) {
+      return Promise.resolve(cached.result);
+    }
+
+    return executeFn().then(result => {
+      this.cache.set(key, { result, timestamp: Date.now() });
+      return result;
+    });
+  }
+
+  setTTL(toolName: string, ttlSeconds: number | undefined): void {
+    this.ttlConfig[toolName] = ttlSeconds;
+  }
+
+  invalidate(toolName?: string): void {
+    if (toolName) {
+      for (const [key] of this.cache) {
+        if (key.startsWith(toolName + ':')) this.cache.delete(key);
+      }
+    } else {
+      this.cache.clear();
+    }
+  }
+
+  private makeKey(toolName: string, args: Record<string, unknown>): string {
+    return `${toolName}:${JSON.stringify(args, Object.keys(args).sort())}`;
+  }
+}
+```
+
+**Step: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/agent-runtime && pnpm test
+cd /Users/aktheboss/heyworkly/packages/model-router && pnpm test
+git add packages/agent-runtime/ packages/model-router/
+git commit -m "feat: add tool result cache (TTL-based) and semantic cache for LLM responses"
+```
+
+---
+
+### Task 21h: Reliability Infrastructure - MCP Resilience Testing (Mock Servers + Chaos)
+
+**Files:**
+- Create: `packages/mcp-manager/src/__tests__/mock-mcp-server.ts` - In-process mock MCP server
+- Create: `packages/mcp-manager/src/__tests__/chaos-proxy.ts` - Fault injection proxy
+- Create: `packages/mcp-manager/src/__tests__/resilience.test.ts`
+
+**Key implementation:**
+
+```typescript
+// packages/mcp-manager/src/__tests__/mock-mcp-server.ts
+// In-process mock MCP server using InMemoryTransport (no network)
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+
+export function createMockMCPServer(toolBehaviors: Record<string, (args: unknown) => unknown>): Server {
+  const server = new Server({ name: 'mock-server', version: '1.0.0' }, { capabilities: { tools: {} } });
+
+  // Register tool list
+  server.setRequestHandler('tools/list', async () => ({
+    tools: Object.keys(toolBehaviors).map(name => ({
+      name,
+      description: `Mock ${name}`,
+      inputSchema: { type: 'object' },
+    })),
+  }));
+
+  // Register tool call handler
+  server.setRequestHandler('tools/call', async (request: { params: { name: string; arguments: unknown } }) => {
+    const behavior = toolBehaviors[request.params.name];
+    if (!behavior) return { content: [{ type: 'text', text: 'Unknown tool' }], isError: true };
+    return behavior(request.params.arguments);
+  });
+
+  return server;
+}
+```
+
+```typescript
+// packages/mcp-manager/src/__tests__/chaos-proxy.ts
+// Fault injection proxy for resilience testing
+
+export interface ChaosConfig {
+  failureProbability: number;    // 0-1
+  latencyProbability: number;    // 0-1
+  maxLatencyMs: number;
+  timeoutProbability: number;    // 0-1
+}
+
+export class ChaosProxy {
+  constructor(private realClient: any, private config: ChaosConfig) {}
+
+  async callTool(name: string, args: unknown): Promise<unknown> {
+    // Inject random latency
+    if (Math.random() < this.config.latencyProbability) {
+      await new Promise(r => setTimeout(r, Math.random() * this.config.maxLatencyMs));
+    }
+
+    // Inject random failures
+    if (Math.random() < this.config.failureProbability) {
+      if (Math.random() < 0.5) throw new Error('Simulated connection failure');
+      return { content: [{ type: 'text', text: 'Simulated server error' }], isError: true };
+    }
+
+    // Inject timeout
+    if (Math.random() < this.config.timeoutProbability) {
+      await new Promise(r => setTimeout(r, 30000));
+      throw new Error('Simulated timeout');
+    }
+
+    return this.realClient.callTool(name, args);
+  }
+}
+```
+
+**Purpose**: These testing tools verify the entire reliability stack handles failure modes correctly. Run chaos tests in CI to catch regressions in error handling.
+
+**Step: Run tests, commit**
+
+```bash
+cd /Users/aktheboss/heyworkly/packages/mcp-manager && pnpm test
+git add packages/mcp-manager/
+git commit -m "feat: add mock MCP server and chaos proxy for resilience testing"
+```
+
+---
+
 ## Phase 5: Polish & Launch (Weeks 17-20) - Task Outlines
 
 ### Task 22: Onboarding Flow
@@ -3077,12 +3329,12 @@ git commit -m "feat: add automation router for hybrid pyramid (deterministic-fir
 | Phase | Tasks | Key Deliverables |
 |---|---|---|
 | Phase 1 (Weeks 1-4) | Tasks 1-6 | Monorepo, core types (including reliability types), event bus, model router, security, Electron shell |
-| Phase 2 (Weeks 5-8) | Tasks 7-11 | MCP manager, filesystem/browser(DOM distillation)/shell operators, reliability-first agent orchestrator with state machine |
+| Phase 2 (Weeks 5-8) | Tasks 7-11 | MCP manager, filesystem/browser (DOM distillation)/shell operators, reliability-first agent orchestrator with state machine |
 | Phase 3 (Weeks 9-12) | Tasks 12-16 | Skills engine, computer use (Mixture-of-Grounding), workflow builder, agent manager, permissions |
-| Phase 4 (Weeks 13-16) | Tasks 17-21e | Multi-agent, voice, Composio, skill store, audit log, **reliability infrastructure** (circuit breaker, retry engine, saga manager, checkpoint store, reflexion memory, self-corrector, automation router) |
+| Phase 4 (Weeks 13-16) | Tasks 17-21h | Multi-agent, voice, Composio, skill store, audit log, **full reliability infrastructure** |
 | Phase 5 (Weeks 17-20) | Tasks 22-27 | Onboarding, templates, analytics, auto-update, docs, launch |
 
-**Total: 31 tasks across 5 phases over 20 weeks.**
+**Total: 34 tasks across 5 phases over 20 weeks.**
 
 ## Reliability Architecture Summary
 
@@ -3091,14 +3343,41 @@ The 5-layer reliability stack is integrated throughout the codebase:
 | Layer | Components | Implemented In |
 |---|---|---|
 | **L1: Grounding & Validation** | Mixture-of-Grounding, DOM distillation, schema validation, guardrails | Task 9 (browser), Task 13 (computer use), Task 2 (core types) |
-| **L2: Structured Execution** | State machine, hybrid automation pyramid, checkpointing, saga, circuit breaker | Task 11 (orchestrator), Task 21b (circuit breaker/retry), Task 21c (saga/checkpoint), Task 21e (automation router) |
+| **L2: Structured Execution** | State machine, hybrid automation pyramid, checkpointing, saga, circuit breaker, tool cache | Task 11 (orchestrator), Task 21b (circuit breaker/retry), Task 21c (saga/checkpoint), Task 21e (automation router), Task 21g (caching) |
 | **L3: Self-Correction** | Reflexion memory, step-level verification, backward correction, proactive planning | Task 11 (orchestrator), Task 21d (reflexion/self-corrector) |
 | **L4: Multi-Model Verification** | Cross-model consensus, verifier model, ensemble voting | Task 11 (orchestrator), Task 4 (model router) |
 | **L5: Human Oversight** | Approval gates, transparent reasoning, escalation, emergency stop | Task 5 (security), Task 16 (permissions integration) |
+| **Observability** | OpenTelemetry-compatible tracing, per-step metrics, quality alerting | Task 21f (observability) |
+| **Resilience Testing** | Mock MCP servers, record/replay, chaos/fault injection | Task 21h (resilience testing) |
 
-**Key accuracy targets:**
-- Browser automation: 92%+ (vs 89.1% SOTA)
-- File operations: 99%+ (mostly deterministic)
-- Email automation: 98%+ (rule-based routing + AI classification)
-- Desktop GUI tasks: 40%+ (vs 34.5% SOTA)
-- Overall user satisfaction: 95%+ (human-in-the-loop as safety net)
+### Reliability Task Index
+
+| Task | Component | What It Does |
+|---|---|---|
+| 21b | Circuit Breaker + Retry Engine | Prevents cascading failures; retries transient errors with backoff |
+| 21c | Saga Manager + Checkpoint Store | Compensating rollback on multi-step failure; crash recovery |
+| 21d | Reflexion Memory + Self-Corrector | Learns from past failures; generates corrections mid-execution |
+| 21e | Automation Router | Routes tasks to deterministic/rule-based/AI layers (hybrid pyramid) |
+| 21f | Observability Tracing | Spans for every LLM call, tool call, and verification; metrics dashboard |
+| 21g | Tool Result Cache + Semantic Cache | TTL caching for read-only tools; embedding-based LLM response cache |
+| 21h | Mock MCP + Chaos Proxy | Resilience testing infrastructure; fault injection for CI/CD |
+
+### Key Accuracy Targets
+
+| Task Type | Target Accuracy | How |
+|---|---|---|
+| File operations | 99%+ | Mostly deterministic rules (hybrid pyramid Layer 1-2) |
+| Email automation | 98%+ | Rule-based routing + AI classification (Layer 2-3) |
+| Browser automation | 92%+ | DOM distillation + MoG + self-correction + verification |
+| Desktop GUI tasks | 40%+ | Proactive planning + backward correction + MoG (vs 34.5% SOTA) |
+| Overall user satisfaction | 95%+ | Human-in-the-loop safety net + transparent reasoning |
+
+### Why This Architecture Achieves Near-Maximum Reliability
+
+1. **60-80% of tasks never touch the LLM** - The hybrid automation pyramid handles file organization, path validation, cron triggers, and structured workflows deterministically. Zero hallucination risk.
+2. **Every LLM output is validated** - Schema-enforced structured outputs, grounding verification, screenshot diffs. Invalid outputs trigger re-prompt, not blind execution.
+3. **Errors are caught and fixed in real-time** - Step-level verification + self-correction, not post-hoc review. Reflexion memory prevents repeating the same mistakes.
+4. **Critical decisions get multi-model verification** - Irreversible actions (send email, delete file) require cross-model consensus or human approval.
+5. **Failures are contained, not cascading** - Circuit breakers, saga compensation, checkpointing, graceful degradation chain. An MCP server crash doesn't take down the agent.
+6. **The system learns** - Reflexion memory stores insights from failures. Semantic cache reduces redundant LLM calls. Observability metrics identify reliability regressions early.
+7. **Humans stay in control** - Configurable escalation thresholds, transparent reasoning sidebar, emergency stop. The agent asks for help when uncertain.
