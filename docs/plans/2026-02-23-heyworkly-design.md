@@ -30,7 +30,7 @@
 
 **HeyWorkly** is a local-first AI agent desktop platform that automates digital workers' repetitive computer tasks. It combines full computer use (GUI vision + click/type), browser automation, filesystem access, and 500+ app integrations through MCP (Model Context Protocol) servers - all powered by any AI model the user chooses via OpenRouter.
 
-**Core proposition**: "Your AI-powered digital workforce that actually does the work."
+**Core proposition**: "Your AI-powered digital workforce that actually does the work — with published success rates you can trust."
 
 ### Key Decisions
 
@@ -43,6 +43,21 @@
 | Tech Stack | Electron + TypeScript + React |
 | Agent Power | Full computer use + MCP + browser + filesystem |
 | Architecture | Modular Agent OS (custom build, MCP-native) |
+| Launch Strategy | Constrained-first (5 proven workflows), not general-purpose |
+
+### Reality Check (Production-Honest Targets)
+
+Based on research across every major agent system's production data (not benchmarks):
+
+| Task Type | Autonomous Success | With Human-in-the-Loop |
+|-----------|-------------------|------------------------|
+| File organization (deterministic) | 85-95% | 98%+ |
+| Email triage & reply (3-5 steps) | 70-85% | 90-95% |
+| Simple browser tasks (1-3 steps) | 70-80% | 90%+ |
+| Medium workflows (4-7 steps) | 40-60% | 70-85% |
+| Complex multi-app (8-15 steps) | 15-35% | 50-70% |
+
+**Why these numbers, not higher**: Benchmarks overestimate production performance by 20-40% (AWS measured 37% gap). Every step compounds failure probability. The failed products (Rabbit R1, Humane AI Pin, OpenAI Operator) all promised near-perfect accuracy on general tasks. The successful products (Salesforce Agentforce 82%, ServiceNow 84%) focused on constrained, domain-specific workflows. HeyWorkly follows the winning pattern.
 
 ---
 
@@ -58,13 +73,14 @@ HeyWorkly provides AI agents that sit on your desktop and perform these tasks fo
 
 ### Why HeyWorkly Wins
 
-1. **Model-agnostic**: Pick any AI model (Claude, GPT, Gemini, DeepSeek, Llama) via OpenRouter. No vendor lock-in.
-2. **Full spectrum automation**: API integrations + browser automation + desktop GUI automation. Not limited to one approach.
-3. **Skills marketplace**: Community-driven automation templates. Install a workflow in one click.
-4. **Security-first**: Tiered permissions, audit logs, emergency stop. Built from the ground up for safety.
-5. **Voice-native**: "Hey Workly" wake word for hands-free computer control.
-6. **Multi-agent collaboration**: Specialized agents work together on complex tasks.
-7. **Beautiful UX**: Designed for non-technical digital workers, not developers.
+1. **Honest reliability**: Published success rates per workflow. No "AI magic" promises — specific numbers users can trust. (The failed products — Rabbit, Humane, Operator — all over-promised.)
+2. **Constrained-first, expanding gradually**: Launches with 5 workflows that work at 70-95% success, not a general "do anything" mode that works at 30%. The Salesforce/ServiceNow playbook, proven at 60-84%.
+3. **Model-agnostic**: Pick any AI model (Claude, GPT, Gemini, DeepSeek, Llama) via OpenRouter. No vendor lock-in. Cost-optimized routing picks the best model per step.
+4. **Full spectrum automation**: API integrations (MCP) + browser automation + desktop GUI automation. The LLM picks the most reliable approach for each step.
+5. **Gets better with use**: Planning cache (NeurIPS 2025 validated) means repeated tasks cost 50% less and maintain 96.67% accuracy. Your agents learn your workflows.
+6. **Security-first**: Tiered permissions, audit logs, emergency stop. Conservative defaults (read-only). Built from the ground up for safety.
+7. **Human-in-the-loop by design**: Not an afterthought — the system asks for help when uncertain, keeping the user in control and overall success rate at 75-90%.
+8. **Beautiful UX**: Designed for non-technical digital workers, not developers.
 
 ---
 
@@ -484,30 +500,64 @@ Classify Error Type
 3. Deterministic rule-based handler (no LLM)
 4. Human escalation
 
-#### 3.4.8 Accuracy Benchmarks & Targets
+#### 3.4.8 Accuracy Benchmarks & Targets (Honest, Production-Adjusted)
 
-Updated with real 2025-2026 SOTA data from OSWorld, WebArena, WebVoyager, SWE-bench, GAIA, and tau-bench benchmarks:
+Benchmarks overestimate real-world performance by **20-40%** (AWS measured a 37% lab-to-production gap; Completion Under Policy is <2/3 of nominal completion). All targets below are **production estimates**, not benchmark scores.
 
-| Benchmark | Current SOTA (2025-2026) | HeyWorkly Target | How |
-|-----------|--------------------------|-------------------|-----|
-| WebVoyager (browser tasks) | 93.9% (Magnitude) / 89.1% (Browser Use) | 90%+ | DOM distillation + MoG + self-correction + planning cache |
-| WebArena (realistic browser) | 61.7% (IBM CUGA, hierarchical 3-layer) | 55%+ | Hierarchical planning + state machine + sub-agent coordination |
-| OSWorld (desktop tasks) | 76.3% (OSAgent, superhuman!) / 61.4% (Claude 4.5) | 65%+ | Proactive planning + backward correction + MoG + visual grounding |
-| SWE-bench Pro Public (code) | 45.89% (Claude Opus 4.5) | 40%+ | Deterministic test loop + linter guardrails + reflexion memory |
-| SWE-bench Pro Private (code) | ~24% (drops 50% from public) | 20%+ | Anti-contamination: runtime verification, not pattern matching |
-| GAIA (general AI assistant) | 75% (H2O.ai) vs 92% human | 70%+ | Multi-model verification + tool use + structured retrieval |
-| tau-bench pass^1 (retail) | <50% GPT-4o | 60%+ pass^1 | Structured execution + deterministic state machine |
-| tau-bench pass^8 (consistency) | <25% GPT-4o | 40%+ pass^8 | Reflexion memory + planning cache + saga checkpoints |
-| Email automation | No public benchmark | 98%+ | Rule-based routing + LLM classification (hybrid pyramid) |
-| File organization | No public benchmark | 99%+ | Deterministic rules + LLM for ambiguous cases |
-| User satisfaction | No public benchmark | 95%+ | Human-in-the-loop + transparent reasoning sidebar |
+**Benchmark SOTA vs Real-World Reality:**
+
+| Benchmark | SOTA (Lab) | Estimated Production Rate | Gap |
+|-----------|-----------|---------------------------|-----|
+| WebVoyager (browser) | 93.9% (Magnitude) | 60-75% | ~25% drop |
+| WebArena (realistic browser) | 61.7% (IBM CUGA) | 35-50% | ~25% drop |
+| OSWorld (desktop) | 76.3% (OSAgent) | 45-65% | ~20% drop |
+| SWE-bench Pro (code) | 45.89% (Claude Opus 4.5) | 20-35% | ~50% drop (public→private) |
+| tau-bench pass^8 (consistency) | <25% (GPT-4o) | <20% | Consistency is harder than accuracy |
+
+**HeyWorkly Realistic Production Targets (with full 5-layer reliability stack):**
+
+| Task Type | Steps | Autonomous Rate | With HITL | How |
+|-----------|-------|----------------|-----------|-----|
+| File organization | 1-3 | **85-95%** | **98%+** | Mostly deterministic rules (hybrid pyramid L1-2) |
+| Email triage & reply | 3-5 | **70-85%** | **90-95%** | Rule-based classification + LLM drafting + MCP tools |
+| Simple browser tasks | 1-3 | **70-80%** | **90%+** | DOM distillation + MoG + self-correction |
+| Social media posting | 2-4 | **75-85%** | **92%+** | MCP tools + planning cache for repeated posts |
+| Medium browser workflows | 4-7 | **40-60%** | **70-85%** | Hierarchical planning + checkpointing + reflexion |
+| Desktop GUI automation | 3-7 | **35-55%** | **65-80%** | MoG + proactive planning + backward correction |
+| Complex multi-app workflows | 8-15 | **15-35%** | **50-70%** | Full stack + sub-agent coordination + saga |
+| Novel/open-ended tasks | 15+ | **5-15%** | **30-50%** | All layers + aggressive human escalation |
+
+**The Compounding Failure Problem** — the fundamental math agents must overcome:
+
+| Steps | 90% per-step | 85% per-step | 80% per-step |
+|-------|-------------|-------------|-------------|
+| 3 | 73% | 61% | 51% |
+| 5 | 59% | 44% | 33% |
+| 10 | 35% | 20% | 11% |
+| 15 | 21% | 9% | 4% |
+
+This is why HeyWorkly's architecture breaks complex tasks into checkpointed stages with verification at each step, rather than running 15 steps end-to-end and hoping they all work.
+
+**How Each Reliability Layer Contributes:**
+
+| Layer | Proven Impact | Source |
+|-------|-------------|--------|
+| Mixture-of-Grounding | +18.9% improvement on desktop tasks | Agent S2 paper |
+| Self-correction (Reflexion WITH tools) | +5-7pp accuracy | arXiv research |
+| Self-correction (WITHOUT tools) | **-11 to -13pp (HURTS performance)** | arXiv research |
+| Planning cache | 50% cost reduction, 96.67% accuracy maintained | NeurIPS 2025 |
+| Human-in-the-loop | +7-25pp accuracy when triggered | Multiple studies |
+| Multi-model verification | +7-15pp on flagged outputs | Production reports |
+| Full 5-layer stack combined | **+20-35pp over naive single-LLM agent** | Composite estimate |
 
 **Key insights**:
-- The hybrid automation pyramid handles 60-80% of common tasks deterministically (near 100% accuracy). LLM autonomy is reserved for the remaining 20-40%.
-- **pass^k is the real metric**: tau-bench shows individual pass rates look good (50%+) but consistency (all k attempts succeed) drops to <25%. HeyWorkly must test with pass^k, not just pass^1.
-- **Public vs private benchmark gap**: SWE-bench Pro drops ~50% from public to private, revealing models memorize test cases. HeyWorkly's reliability stack must work on novel tasks, not just familiar ones.
-- **Cost-accuracy tradeoff matters**: Surfer-H achieves 92.2% WebVoyager at $0.13/task vs Magnitude's 93.9% at higher cost. The automation router optimizes this tradeoff per task.
-- **OSWorld superhuman threshold crossed**: OSAgent at 76.3% exceeds human performance on some desktop tasks, validating that desktop automation is viable for production use.
+- **Benchmarks lie**: Production success is 20-40% lower than benchmarks. Never target benchmark scores; target production reality.
+- **pass^k is the real metric**: tau-bench shows pass^1 looks good but pass^8 drops to <25%. HeyWorkly tests with pass^k (k=8 minimum).
+- **Self-correction needs tools**: Reflexion without external verification tools actually degrades performance by 11-13%. Our architecture pairs reflexion with multi-layer verification — this is critical.
+- **The hybrid pyramid is the biggest win**: 60-80% of common tasks handled deterministically = near-100% accuracy on the majority of work. The LLM focuses only on the 20-40% that genuinely need reasoning.
+- **Planning cache is a genuine competitive advantage**: NeurIPS 2025 validates 50% cost reduction with 96.67% accuracy preservation. Repeated tasks get better and cheaper.
+- **Budget for 5-30% human intervention**: Every production agent system needs human fallback. This is not failure — it's the design working correctly.
+- **Keep tool exposure <10 per decision point**: Research shows 20-30 tools causes "analysis paralysis." The Tool Router's filtering is essential.
 
 #### 3.4.9 MCP Reliability Patterns
 
@@ -1107,8 +1157,14 @@ When agents use GUI automation, users see:
 **Key trend: "Operating System for AI Agents"**
 Most AI agent pilots fail because they lack an "Operating System" to manage memory, I/O, and permissions. HeyWorkly IS that operating system for individual digital workers.
 
+**Key trend: Constrained agents win, general agents fail**
+In 2025-2026, the data is clear: domain-specific constrained agents (Salesforce Agentforce 82%, ServiceNow 84%) succeed while general-purpose agents (Rabbit R1 95% abandoned, Humane bricked, Operator "too error-prone") fail. 42% of companies abandoned most AI initiatives in 2024 (S&P Global). 80% never pass pilot (Gartner). HeyWorkly follows the winning pattern: constrained workflows with proven success rates.
+
 **Key trend: Reasoning-first over scale-first**
-In 2026, the competitive advantage lies in decision quality. Organizations are deploying "Verifier Models" specifically trained to check the logic of other models. HeyWorkly's verify step in the orchestrator aligns with this trend.
+In 2026, the competitive advantage lies in decision quality. Organizations are deploying "Verifier Models" specifically trained to check the logic of other models. HeyWorkly's 5-layer verification stack aligns with this trend.
+
+**Key trend: Honest over hype**
+The AI agent market is correcting after 2024's hype cycle. Users now demand published success rates, not demos. METR found AI tools made developers 19% SLOWER despite positive benchmarks. HeyWorkly differentiates through transparent, measured reliability.
 
 ### 7.4 Total Addressable Market Calculation
 
@@ -1321,38 +1377,49 @@ Advocacy:
 
 ## 11. Go-to-Market Strategy
 
-### 11.1 Launch Phases
+### 11.1 Launch Strategy: Constrained-First (The Salesforce Playbook)
 
-**Phase 1: Developer Preview (Month 1-3)**
+**Why constrained-first**: Research shows domain-specific agents succeed at 60-84% (Salesforce Agentforce, ServiceNow) while general-purpose agents fail catastrophically (Rabbit R1: 95% abandoned, Humane AI Pin: bricked, OpenAI Operator: "too error-prone"). 80% of enterprise AI projects never pass pilot (Gartner 2025). HeyWorkly avoids this by launching with **3-5 constrained, high-success-rate workflows** and expanding only after proven reliability.
+
+**Launch Workflows (chosen for highest autonomous success rate):**
+
+| Workflow | Expected Success | Why It's First |
+|----------|-----------------|----------------|
+| File organization | 85-95% autonomous | Mostly deterministic rules, low risk |
+| Email triage & smart reply | 70-85% autonomous | MCP tools, rule-based classification, familiar patterns |
+| Social media scheduling | 75-85% autonomous | MCP tools, templated, repeated tasks (planning cache) |
+| Invoice/receipt organization | 80-90% autonomous | Pattern recognition + deterministic filing |
+| Daily digest generation | 75-85% autonomous | Read-only, aggregation, low risk |
+
+**Phase 1: Constrained Beta (Month 1-3)**
 - Open-source the core agent runtime on GitHub
-- Build in public on X/Twitter (daily updates, demos)
-- Target developers and early adopters on Hacker News, Product Hunt
-- Free tier only, gather feedback
-- Goal: 1,000 users, 5,000 GitHub stars
+- Ship ONLY the 5 launch workflows above — no general "do anything" mode
+- Each workflow has a clear success metric visible to the user
+- Build in public on X/Twitter (daily updates, demos with real success rates)
+- Free tier only, gather feedback and success rate data
+- Goal: 1,000 users, 5,000 GitHub stars, **>75% average task success rate**
 
-**Phase 2: Public Beta (Month 4-6)**
-- Official Product Hunt launch (target top 3 of the day)
+**Phase 2: Validated Expansion (Month 4-6)**
+- Official Product Hunt launch (lead with specific success metrics, not vague promises)
 - Introduce Pro tier
-- Content marketing: "How I automated X with HeyWorkly" blog posts/videos
-- Partner with Composio for skills integration co-marketing
-- YouTube creator partnerships (productivity niche: Thomas Frank, Ali Abdaal audience)
-- Goal: 5,000 users, 200 paid, 10,000 GitHub stars
+- Add 5-10 more workflows based on Phase 1 success data
+- Enable custom skills ONLY for Pro users (power users who understand limitations)
+- Content marketing: "How HeyWorkly saves me 2 hours/day on email" with real before/after data
+- Goal: 5,000 users, 200 paid, **>70% average task success rate across all workflows**
 
-**Phase 3: Growth (Month 7-12)**
-- Introduce Power tier
-- Skills marketplace launch (open to community submissions)
-- Affiliate program (30% recurring commission for content creators)
-- SEO-optimized landing pages for each use case ("AI email automation", "AI file organizer")
-- Integrations directory marketing (listed on each app's integrations page)
-- Paid acquisition testing (Twitter ads, Google Ads for high-intent keywords)
-- Goal: 25,000 users, 2,000 paid, 50,000 GitHub stars
+**Phase 3: Gradual Generalization (Month 7-12)**
+- Introduce Power tier with broader agent capabilities
+- Skills marketplace launch (community submissions, curated review)
+- Browser automation workflows (form filling, web research) — these have lower success rates, marketed honestly
+- Computer use (desktop GUI) in beta — clearly labeled as experimental
+- Goal: 25,000 users, 2,000 paid, published success rate dashboard
 
 **Phase 4: Business Expansion (Year 2)**
 - Team features and Business tier
-- Enterprise sales motion with inbound-led approach
+- Enterprise workflows (constrained, high-reliability)
 - SOC 2 Type II compliance
-- White-label/embedded SDK for agencies
-- International expansion (localization)
+- International expansion
+- General-purpose agent mode only if success rates warrant it
 - Goal: 150,000 users, 15,000 paid
 
 ### 11.2 Customer Acquisition Channels
@@ -1614,53 +1681,67 @@ heyworkly/
 - [ ] Basic chat interface (send message, get response, stream)
 - [ ] Settings screen (API key, model selection, budget)
 
-### Phase 2: Core Operators (Weeks 5-8)
+### Phase 2: Core Operators + Reliability (Weeks 5-8)
 - [ ] MCP client manager (connect, list tools, invoke)
 - [ ] Filesystem operator (read, write, organize, search)
-- [ ] Browser operator (Playwright for DOM automation)
+- [ ] Browser operator (Playwright, DOM distillation)
 - [ ] Shell operator (sandboxed command execution)
-- [ ] Agent orchestrator (plan, execute, verify loop)
+- [ ] Agent orchestrator (LLM-first planning, state machine execution, verification loop)
+- [ ] Circuit breaker, saga manager, planning cache (reliability infrastructure)
 
-### Phase 3: Intelligence (Weeks 9-12)
-- [ ] Skills engine (SKILL.md loader, built-in skills)
-- [ ] Computer use operator (screenshots + vision + click/type)
-- [ ] Workflow builder (visual editor, triggers, scheduling)
-- [ ] Agent manager (create, edit, configure agents)
+### Phase 3: Launch Workflows (Weeks 9-12)
+- [ ] Skills engine (SKILL.md loader, progressive disclosure)
+- [ ] **5 launch workflows**: file organization, email triage, social scheduling, invoice org, daily digest
+- [ ] Evaluation harness (self-hosted testing with pass^k for each launch workflow)
 - [ ] Permission system (tiered security model)
+- [ ] Success rate dashboard (visible to users per workflow)
 
-### Phase 4: Advanced Features (Weeks 13-16)
-- [ ] Multi-agent coordination (supervisor, delegation, shared context)
+### Phase 4: Expansion Features (Weeks 13-16)
+- [ ] Computer use operator (MoG — clearly labeled experimental, lower success rates)
+- [ ] Workflow builder (visual editor, triggers, scheduling)
+- [ ] Multi-agent coordination (structured topologies, max 4 agents)
 - [ ] Voice engine (wake word, STT, TTS, conversation mode)
 - [ ] Composio integration (500+ app connectors)
-- [ ] Skill store (browse, install, rate skills)
-- [ ] Audit log and activity dashboard
+- [ ] Audit log and drift detection
 
 ### Phase 5: Polish & Launch (Weeks 17-20)
-- [ ] Onboarding flow
-- [ ] Workflow templates (20+ pre-built)
-- [ ] Cost tracking and analytics dashboard
+- [ ] Onboarding flow (lead with 5 launch workflows, not open-ended)
+- [ ] Workflow templates (20+ pre-built, each with published success rate)
+- [ ] Cost tracking and analytics dashboard (cost-per-successful-task)
 - [ ] Auto-update system
 - [ ] Documentation and user guide
-- [ ] Public beta launch on Product Hunt
+- [ ] Public beta launch on Product Hunt (constrained beta, not general-purpose)
 
 ---
 
 ## 15. Risks & Mitigations
 
+### 15.1 Core Product Risks
+
 | Risk | Impact | Probability | Mitigation |
 |---|---|---|---|
-| **AI model reliability** (hallucinations, errors) | High | High | 5-layer reliability stack: grounding validation, deterministic state machine, self-correction loops with Reflexion memory, multi-model verification for critical actions, human-in-the-loop gates. Hybrid automation pyramid handles 60-80% of tasks deterministically. |
-| **Computer use accuracy** | High | Medium | Mixture-of-Grounding (visual + textual + structural experts), DOM distillation for browser, screenshot diff verification after every action, backward correction for subgoal invalidation, proactive hierarchical planning |
-| **Security vulnerabilities** | Critical | Medium | Tiered permissions (0-3), sandboxing, credential vault, input/output guardrails, schema-enforced outputs, circuit breakers, regular security audits |
-| **Multi-step workflow failures** | High | High | Saga pattern with compensation actions, checkpointing at every state transition, graceful degradation chain (full agent -> fallback agent -> deterministic handler -> human), classified retry with exponential backoff |
-| **OpenRouter dependency** | Medium | Low | Abstract model router layer; can add direct provider APIs as fallback; circuit breaker prevents cascading failures |
-| **MCP ecosystem changes** | Medium | Low | MCP now under Linux Foundation governance; standard is stable; idempotent tool design enables safe retries |
-| **Electron performance** | Medium | Medium | Lazy loading, worker threads for heavy computation, profile-based optimization |
-| **Competition from big tech** | High | High | Focus on indie/solo worker niche that big tech ignores; model-agnostic advantage; reliability architecture as competitive moat |
-| **User trust** (giving AI computer access) | High | High | Conservative defaults (Tier 0), transparent reasoning sidebar, clear audit logs, emergency stop, gradual trust building through demonstrated reliability |
+| **AI model reliability** (hallucinations, errors) | High | High | 5-layer reliability stack. Hybrid pyramid means 60-80% of tasks are deterministic. Budget for 5-30% human intervention — this is the design working correctly, not failure. |
+| **Compounding failure in multi-step tasks** | Critical | High | Break complex tasks into checkpointed stages. Each step verified independently. Saga pattern for rollback. Realistic targets: 70-85% for 3-5 step tasks, 15-35% for 8-15 step tasks (autonomous). |
+| **Benchmark-to-production gap** (20-40% drop) | High | High | All targets are production-adjusted, not benchmark scores. Self-hosted evaluation harness tests on novel scenarios. Drift detection catches quality degradation. |
+| **Computer use accuracy** | High | Medium | Mixture-of-Grounding (+18.9% proven). Realistic target: 35-55% for desktop GUI (not 76% benchmark). Focus on constrained tasks first. |
+| **Multi-agent coordination overhead** | High | Medium | Multi-agent systems fail 41-87% of the time. Cap at 4 agents, structured topologies only. Coordination tax awareness auto-simplifies when overhead > benefit. Default to single agent. |
+| **General-purpose agent trap** | Critical | High | Rabbit R1 (95% abandoned), Humane AI Pin (bricked), Adept (no product). **Strategy: constrained domain-specific workflows first** (Salesforce pattern: 60-84% success), expand gradually. |
+| **Tool selection analysis paralysis** | Medium | Medium | Keep tool exposure <10 per decision point. Tool Router filters 500+ → relevant subset. Research shows 20-30 tools degrades LLM selection accuracy. |
+| **Self-correction without tools hurts** | Medium | Medium | Reflexion WITHOUT external tools degrades performance by 11-13%. Always pair with verification tools. Never enable reflection-only mode. |
+
+### 15.2 Business & Market Risks
+
+| Risk | Impact | Probability | Mitigation |
+|---|---|---|---|
+| **User trust** (giving AI computer access) | High | High | Conservative defaults (Tier 0 read-only), transparent reasoning sidebar, audit logs, emergency stop, gradual trust through demonstrated reliability on simple tasks first |
+| **Security vulnerabilities** | Critical | Medium | Tiered permissions (0-3), sandboxing, credential vault, input/output guardrails, schema-enforced outputs, circuit breakers. MCP protocol had security incidents in year 1 — treat all MCP servers as untrusted. |
+| **Competition from big tech** | High | High | Focus on indie/solo worker niche that big tech ignores; model-agnostic advantage; constrained-domain reliability as competitive moat |
+| **Cost explosion without circuit breakers** | Critical | Medium | Documented case: $500 POC → $847,000/month in production. Circuit breakers, budget caps, cost-per-success tracking, and escalation thresholds prevent runaway costs. |
+| **80% of AI projects never pass pilot** (Gartner) | High | High | Ship constrained, high-ROI workflows first (email, files). Demonstrate clear time savings before expanding. Avoid the "do everything" trap. |
+| **Model drift** (35% degradation over 6 months) | High | Medium | Online drift detection with rolling accuracy windows. Automatic model fallback. Evaluation harness regression testing on every release. |
+| **OpenRouter dependency** | Medium | Low | Abstract model router layer; direct provider API fallback; circuit breaker prevents cascading failures |
+| **Electron performance** | Medium | Medium | Lazy loading, worker threads, profile-based optimization |
 | **Pricing competition** | Medium | Medium | Free tier for growth; value-based pricing on time saved, not features |
-| **Skill marketplace quality** | Medium | Medium | Review process, malware scanning, rating system, schema-enforced skill outputs |
-| **Cascading agent failures** | High | Medium | Circuit breakers on all external dependencies, error classification (transient/permanent/degraded), saga compensation for rollback, fail-fast validation of preconditions before expensive operations |
 
 ---
 

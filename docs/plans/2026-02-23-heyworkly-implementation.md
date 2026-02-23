@@ -4395,28 +4395,58 @@ The 5-layer reliability stack is integrated throughout the codebase:
 | 21l | Cost-Per-Success Tracker | Tracks true automation cost including retries; escalates when retries exceed threshold |
 | 21m | Drift Detector + Model Fallback | Rolling accuracy windows per task/model; auto-fallback when quality degrades |
 
-### Key Accuracy Targets (Updated with 2025-2026 SOTA)
+### Key Accuracy Targets (Production-Honest, Not Benchmark Scores)
 
-| Task Type | Target Accuracy | Current SOTA | How |
+Benchmarks overestimate production performance by 20-40% (AWS measured 37% gap). All targets below are production estimates.
+
+**Launch Workflows (Phase 1 — constrained, high-success-rate):**
+
+| Workflow | Autonomous Target | With HITL Target | Steps | How |
+|---|---|---|---|---|
+| File organization | **85-95%** | **98%+** | 1-3 | Mostly deterministic rules (hybrid pyramid L1-2) |
+| Email triage & reply | **70-85%** | **90-95%** | 3-5 | Rule-based classification + LLM drafting + MCP |
+| Social media scheduling | **75-85%** | **92%+** | 2-4 | MCP tools + planning cache for repeated posts |
+| Invoice/receipt organization | **80-90%** | **95%+** | 2-4 | Pattern recognition + deterministic filing |
+| Daily digest generation | **75-85%** | **90%+** | 3-5 | Read-only aggregation, low risk |
+
+**Expansion Workflows (Phase 2-3 — lower success, clearly labeled):**
+
+| Workflow | Autonomous Target | With HITL Target | Steps | Risk Level |
+|---|---|---|---|---|
+| Simple browser tasks | **70-80%** | **90%+** | 1-3 | Medium |
+| Medium browser workflows | **40-60%** | **70-85%** | 4-7 | Medium-High |
+| Desktop GUI automation | **35-55%** | **65-80%** | 3-7 | High (experimental) |
+| Complex multi-app workflows | **15-35%** | **50-70%** | 8-15 | High |
+| Novel/open-ended tasks | **5-15%** | **30-50%** | 15+ | Very High |
+
+**Evidence for Each Reliability Layer's Impact:**
+
+| Layer | Proven Impact | Source | Confidence |
 |---|---|---|---|
-| File operations | 99%+ | No public benchmark | Mostly deterministic rules (hybrid pyramid Layer 1-2) |
-| Email automation | 98%+ | No public benchmark | Rule-based routing + AI classification (Layer 2-3) |
-| Browser automation (WebVoyager) | 90%+ | 93.9% (Magnitude) | DOM distillation + MoG + self-correction + verification |
-| Browser automation (WebArena) | 55%+ | 61.7% (IBM CUGA) | Hierarchical planning + state machine + sub-agent coordination |
-| Desktop GUI tasks (OSWorld) | 65%+ | 76.3% (OSAgent) | Proactive planning + backward correction + MoG |
-| Code tasks (SWE-bench Pro) | 40%+ | 45.89% (Claude Opus 4.5) | Deterministic test loop + linter guardrails + reflexion |
-| Consistency (tau-bench pass^8) | 40%+ | <25% (GPT-4o) | Reflexion memory + planning cache + saga checkpoints |
-| Overall user satisfaction | 95%+ | N/A | Human-in-the-loop safety net + transparent reasoning |
+| Mixture-of-Grounding | +18.9% on desktop tasks | Agent S2 paper | High |
+| Self-correction (Reflexion WITH tools) | +5-7pp accuracy | arXiv research | High |
+| Self-correction (WITHOUT tools) | **-11 to -13pp (HURTS)** | arXiv research | High |
+| Planning cache | 50% cost reduction, 96.67% accuracy maintained | NeurIPS 2025 | High |
+| Human-in-the-loop | +7-25pp when triggered | Multiple studies | High |
+| Multi-model verification | +7-15pp on flagged outputs | Production reports | Medium |
+| Full 5-layer stack combined | **+20-35pp over naive agent** | Composite | Medium |
 
-### Why This Architecture Achieves Near-Maximum Reliability
+### Why This Architecture Works (And What It Can't Do)
 
-1. **60-80% of tasks never touch the LLM** - The hybrid automation pyramid handles file organization, path validation, cron triggers, and structured workflows deterministically. Zero hallucination risk.
-2. **Every LLM output is validated** - Schema-enforced structured outputs, grounding verification, screenshot diffs. Invalid outputs trigger re-prompt, not blind execution.
-3. **Errors are caught and fixed in real-time** - Step-level verification + self-correction, not post-hoc review. Reflexion memory prevents repeating the same mistakes.
-4. **Critical decisions get multi-model verification** - Irreversible actions (send email, delete file) require cross-model consensus or human approval.
-5. **AI supervisor catches what verification misses** - Layer 4.5 reviews plans for intent mismatch, unintended side effects, and verification gaps — using a diverse model family.
-6. **Failures are contained, not cascading** - Circuit breakers, saga compensation, checkpointing, graceful degradation chain. An MCP server crash doesn't take down the agent.
-7. **Repeated tasks run faster and more reliably** - Planning cache eliminates re-planning for known tasks. Cost tracker optimizes model selection for cost-accuracy tradeoff.
-8. **The system detects its own degradation** - Drift detector monitors rolling accuracy per task/model. Automatic fallback to secondary model when quality drops. Evaluation harness catches regressions before release.
-9. **Consistency, not just accuracy** - pass^k testing ensures the system works reliably every time, not just on average. This is the gap most agent systems ignore.
-10. **Humans stay in control** - Configurable escalation thresholds, transparent reasoning sidebar, emergency stop. The agent asks for help when uncertain.
+**What it achieves:**
+1. **60-80% of tasks never touch the LLM** — The hybrid pyramid handles deterministic work with near-100% accuracy. The LLM focuses only on the 20-40% that needs reasoning.
+2. **Every LLM output is validated** — Schema-enforced outputs, grounding verification, screenshot diffs. Invalid outputs trigger re-prompt, not blind execution.
+3. **Errors are caught in real-time** — Step-level verification + self-correction (always with external tools, never reflection-only). Reflexion memory prevents repeating mistakes.
+4. **Critical decisions get multi-model + AI supervisor review** — Layer 4 and 4.5 catch intent mismatch, side effects, and verification gaps before human escalation.
+5. **Failures are contained** — Circuit breakers, saga compensation, checkpointing. An MCP crash doesn't take down the agent.
+6. **Repeated tasks get better and cheaper** — Planning cache (NeurIPS 2025 validated). Cost tracker optimizes model selection.
+7. **The system detects its own degradation** — Drift detector + evaluation harness catch regressions before users notice.
+8. **Consistency, not just accuracy** — pass^k testing ensures reliability every time, not just on average.
+9. **Humans stay in control** — 5-30% of tasks will need human intervention. This is the design working correctly.
+
+**What it cannot overcome:**
+1. **Compounding failure** — 10 steps at 90% per-step = 35% end-to-end. Mitigation: break tasks into checkpointed stages, but complex workflows will always have lower success rates.
+2. **Benchmark-production gap** — 20-40% drop from lab to real world. Mitigation: all targets are production-adjusted, evaluation harness tests on novel scenarios.
+3. **General-purpose agent trap** — Novel, open-ended tasks will have <15% autonomous success. Mitigation: constrained-first launch, expand only with proven success data.
+4. **Multi-agent overhead** — Systems fail 41-87% with coordination. Mitigation: default to single agent, cap at 4 with structured topology.
+5. **Model drift** — 35% degradation over 6 months without monitoring. Mitigation: drift detection is built-in, but requires ongoing maintenance.
