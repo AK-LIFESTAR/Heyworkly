@@ -1,0 +1,18 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/model-router" },
+    { "path": "packages/security" },
+    { "path": "packages/prompt-system" },
+    { "path": "packages/mcp-manager" },
+    { "path": "packages/operator-filesystem" },
+    { "path": "packages/operator-browser" },
+    { "path": "packages/operator-shell" },
+    { "path": "packages/agent-runtime" },
+    { "path": "packages/eval-harness" },
+    { "path": "packages/skills-engine" },
+    { "path": "packages/operator-computer" },
+    { "path": "apps/desktop" }
+  ]
+}

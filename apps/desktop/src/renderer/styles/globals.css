@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --hw-bg: #0a0a0f;
+  --hw-bg-secondary: #111118;
+  --hw-bg-tertiary: #18181f;
+  --hw-surface: #1e1e28;
+  --hw-surface-hover: #262630;
+  --hw-border: #2a2a38;
+  --hw-border-subtle: #1f1f2c;
+  --hw-text: #e8e8ed;
+  --hw-text-secondary: #9898a8;
+  --hw-text-tertiary: #606070;
+  --hw-accent: #6c5ce7;
+  --hw-accent-hover: #7c6ef7;
+  --hw-success: #2ed573;
+  --hw-warning: #ffa502;
+  --hw-error: #ff4757;
+  --hw-radius: 8px;
+  --hw-radius-lg: 12px;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+input, textarea, button, a, [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--hw-border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--hw-border);
+  border-radius: 3px;
+}

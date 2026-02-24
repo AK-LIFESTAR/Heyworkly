@@ -1,0 +1,224 @@
+[
+  {
+    "id": "tpl-email-triage",
+    "name": "Email Triage",
+    "description": "Automatically categorize and prioritize incoming emails, draft responses for routine messages, and flag urgent items.",
+    "category": "productivity",
+    "icon": "mail",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New Email Received", "config": { "source": "gmail", "interval": "5m" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "skill", "label": "Classify Priority", "config": { "skill": "email-automation", "action": "classify" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "condition", "label": "Is Urgent?", "config": { "field": "priority", "operator": "equals", "value": "urgent" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Flag & Notify", "config": { "operator": "gmail", "action": "label", "label": "URGENT" }, "position": { "x": 80, "y": 420 } },
+      { "id": "n5", "type": "skill", "label": "Draft Reply", "config": { "skill": "email-automation", "action": "draft_reply" }, "position": { "x": 400, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4", "label": "Yes" },
+      { "id": "e4", "from": "n3", "to": "n5", "label": "No" }
+    ]
+  },
+  {
+    "id": "tpl-daily-digest",
+    "name": "Daily Digest",
+    "description": "Compile a morning briefing from calendar events, task updates, news mentions, and team messages.",
+    "category": "productivity",
+    "icon": "newspaper",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Daily at 7 AM", "config": { "schedule": "0 7 * * *" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Fetch Calendar", "config": { "operator": "google-calendar", "action": "today_events" }, "position": { "x": 80, "y": 180 } },
+      { "id": "n3", "type": "operator", "label": "Fetch Tasks", "config": { "operator": "todoist", "action": "today_tasks" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n4", "type": "operator", "label": "Fetch Messages", "config": { "operator": "slack", "action": "unread_summary" }, "position": { "x": 400, "y": 180 } },
+      { "id": "n5", "type": "skill", "label": "Compile Digest", "config": { "skill": "communication-automation" }, "position": { "x": 240, "y": 320 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n1", "to": "n3" },
+      { "id": "e3", "from": "n1", "to": "n4" },
+      { "id": "e4", "from": "n2", "to": "n5" },
+      { "id": "e5", "from": "n3", "to": "n5" },
+      { "id": "e6", "from": "n4", "to": "n5" }
+    ]
+  },
+  {
+    "id": "tpl-file-organizer",
+    "name": "File Organizer",
+    "description": "Sort incoming downloads into categorized folders based on file type, content, and naming patterns.",
+    "category": "files",
+    "icon": "folder-tree",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Watch Downloads", "config": { "path": "~/Downloads", "interval": "1m" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Detect File Type", "config": { "operator": "filesystem", "action": "stat" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "operator", "label": "Move to Folder", "config": { "operator": "filesystem", "action": "move" }, "position": { "x": 240, "y": 300 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" }
+    ]
+  },
+  {
+    "id": "tpl-invoice-processor",
+    "name": "Invoice Processor",
+    "description": "Extract data from invoice PDFs, categorize expenses, and log them to a spreadsheet.",
+    "category": "finance",
+    "icon": "receipt",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New Invoice Email", "config": { "source": "gmail", "filter": "has:attachment subject:invoice" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Download Attachment", "config": { "operator": "gmail", "action": "download_attachment" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "skill", "label": "Extract Invoice Data", "config": { "skill": "spreadsheet-database-automation" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Log to Sheet", "config": { "operator": "google-sheets", "action": "append_row" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4" }
+    ]
+  },
+  {
+    "id": "tpl-social-scheduler",
+    "name": "Social Scheduler",
+    "description": "Create, schedule, and cross-post content across Twitter, LinkedIn, and Instagram.",
+    "category": "marketing",
+    "icon": "share-2",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Content Calendar Due", "config": { "schedule": "daily", "source": "airtable" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "skill", "label": "Generate Post", "config": { "skill": "social-media-automation" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "operator", "label": "Post to Twitter", "config": { "operator": "twitter", "action": "create_tweet" }, "position": { "x": 80, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Post to LinkedIn", "config": { "operator": "linkedin", "action": "create_post" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n5", "type": "operator", "label": "Post to Instagram", "config": { "operator": "instagram", "action": "create_post" }, "position": { "x": 400, "y": 300 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n2", "to": "n4" },
+      { "id": "e4", "from": "n2", "to": "n5" }
+    ]
+  },
+  {
+    "id": "tpl-github-pr-review",
+    "name": "GitHub PR Review",
+    "description": "Auto-review pull requests: run checks, summarize changes, comment suggestions, and notify the team.",
+    "category": "devops",
+    "icon": "git-pull-request",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New PR Opened", "config": { "source": "github", "event": "pull_request.opened" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Fetch PR Diff", "config": { "operator": "github", "action": "get_pr_diff" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "skill", "label": "AI Code Review", "config": { "skill": "code-devops-automation" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Post Review Comment", "config": { "operator": "github", "action": "create_review" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4" }
+    ]
+  },
+  {
+    "id": "tpl-meeting-notes",
+    "name": "Meeting Notes",
+    "description": "Record meetings, transcribe with Whisper, generate structured notes, and share to Notion.",
+    "category": "productivity",
+    "icon": "mic",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Meeting Ended", "config": { "source": "zoom", "event": "recording.completed" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Download Recording", "config": { "operator": "zoom", "action": "download_recording" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "skill", "label": "Transcribe & Summarize", "config": { "skill": "hr-meetings-automation" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Save to Notion", "config": { "operator": "notion", "action": "create_page" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4" }
+    ]
+  },
+  {
+    "id": "tpl-lead-qualifier",
+    "name": "Lead Qualifier",
+    "description": "Score incoming leads using CRM data, enrich with company info, and route to the right sales rep.",
+    "category": "sales",
+    "icon": "target",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New Lead in HubSpot", "config": { "source": "hubspot", "event": "contact.created" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "skill", "label": "Enrich & Score", "config": { "skill": "crm-automation" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "condition", "label": "Score > 70?", "config": { "field": "lead_score", "operator": "gte", "value": "70" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Assign to Sales", "config": { "operator": "hubspot", "action": "assign_owner" }, "position": { "x": 80, "y": 420 } },
+      { "id": "n5", "type": "operator", "label": "Add to Nurture", "config": { "operator": "mailchimp", "action": "add_to_list" }, "position": { "x": 400, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4", "label": "Yes" },
+      { "id": "e4", "from": "n3", "to": "n5", "label": "No" }
+    ]
+  },
+  {
+    "id": "tpl-content-calendar",
+    "name": "Content Calendar",
+    "description": "Plan blog posts and social content, track deadlines in Airtable, and auto-publish when ready.",
+    "category": "marketing",
+    "icon": "calendar",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Weekly Planning", "config": { "schedule": "0 9 * * 1" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "skill", "label": "Generate Ideas", "config": { "skill": "marketing-automation" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "operator", "label": "Create Airtable Rows", "config": { "operator": "airtable", "action": "create_records" }, "position": { "x": 240, "y": 300 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" }
+    ]
+  },
+  {
+    "id": "tpl-expense-reporter",
+    "name": "Expense Reporter",
+    "description": "Collect receipts from email, extract amounts and categories, and generate monthly expense reports.",
+    "category": "finance",
+    "icon": "wallet",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "Monthly on 1st", "config": { "schedule": "0 8 1 * *" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Search Receipt Emails", "config": { "operator": "gmail", "action": "search", "query": "subject:receipt newer_than:30d" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "skill", "label": "Extract Amounts", "config": { "skill": "spreadsheet-database-automation" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Generate Report", "config": { "operator": "google-sheets", "action": "create_spreadsheet" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4" }
+    ]
+  },
+  {
+    "id": "tpl-support-triage",
+    "name": "Support Ticket Triage",
+    "description": "Auto-categorize support tickets, set priority, suggest solutions, and route to the right team.",
+    "category": "support",
+    "icon": "headphones",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New Zendesk Ticket", "config": { "source": "zendesk", "event": "ticket.created" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "skill", "label": "Classify & Prioritize", "config": { "skill": "support-automation" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "operator", "label": "Update Ticket", "config": { "operator": "zendesk", "action": "update_ticket" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Notify Team", "config": { "operator": "slack", "action": "send_message", "channel": "#support" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4" }
+    ]
+  },
+  {
+    "id": "tpl-deploy-monitor",
+    "name": "Deploy Monitor",
+    "description": "Watch for new deployments on Vercel, run health checks, and alert on failures via Slack.",
+    "category": "devops",
+    "icon": "activity",
+    "nodes": [
+      { "id": "n1", "type": "trigger", "label": "New Vercel Deploy", "config": { "source": "vercel", "event": "deployment.ready" }, "position": { "x": 240, "y": 60 } },
+      { "id": "n2", "type": "operator", "label": "Run Health Check", "config": { "operator": "browser", "action": "navigate", "url": "${deploy_url}/health" }, "position": { "x": 240, "y": 180 } },
+      { "id": "n3", "type": "condition", "label": "Health OK?", "config": { "field": "status", "operator": "equals", "value": "200" }, "position": { "x": 240, "y": 300 } },
+      { "id": "n4", "type": "operator", "label": "Alert Slack", "config": { "operator": "slack", "action": "send_message", "channel": "#deploys" }, "position": { "x": 240, "y": 420 } }
+    ],
+    "edges": [
+      { "id": "e1", "from": "n1", "to": "n2" },
+      { "id": "e2", "from": "n2", "to": "n3" },
+      { "id": "e3", "from": "n3", "to": "n4", "label": "Fail" }
+    ]
+  }
+]

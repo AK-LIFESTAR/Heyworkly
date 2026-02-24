@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+release/
+.env
+*.db
+*.db-journal
+.turbo/
+.DS_Store
+*.tsbuildinfo

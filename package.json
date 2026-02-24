@@ -1,0 +1,29 @@
+{
+  "name": "heyworkly",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-powered digital workforce that actually does the work",
+  "author": "HeyWorkly <hello@heyworkly.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/heyworkly/heyworkly.git"
+  },
+  "homepage": "https://heyworkly.com",
+  "scripts": {
+    "dev": "pnpm --filter @heyworkly/desktop dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:watch": "pnpm -r test:watch",
+    "lint": "prettier --check .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.4.0",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
